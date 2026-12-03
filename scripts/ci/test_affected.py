@@ -1,0 +1,59 @@
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from affected import changed_paths, select, test_inputs
+from mutation import target
+
+
+class Selection(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.inputs = test_inputs()
+
+    def test_reachability(self):
+        cases = {
+            "README.md": set(),
+            "internal/credential/credential_test.go": {"internal/credential"},
+            "cmd/database/main.go": {"cmd/database", "test/blackbox", "scripts/performance"},
+            "test/blackbox/operator_workflows_test.go": {"test/blackbox", "test/qualitygate"},
+            "docs/performance-acceptance.md": {"test/qualitygate"},
+            "docs/query-explanation/examples/plan.json": {"internal/queryexplanation"},
+            "test/qualitygate/testdata/goto_violation_test.go": {"test/qualitygate"},
+            "scripts/compatibility/php.php": {"test/blackbox"},
+            "go.mod": set(self.inputs),
+            "internal/removed/package.go": set(self.inputs),
+            "new-input": set(self.inputs),
+        }
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(select([path], self.inputs), expected)
+
+    def test_transitive_dependency(self):
+        selected = select(["internal/storage/wal.go", "docs/conformance-evidence.json"], self.inputs)
+        self.assertTrue({"internal/mysql", "cmd/database", "scripts/performance", "test/blackbox", "test/qualitygate"} <= selected)
+        self.assertNotIn("internal/credential", selected)
+
+    def test_mutation_scope(self):
+        self.assertIsNone(target(["internal/mysql/mysql_test.go"]))
+        self.assertEqual(target(["internal/mysql/mysql.go"]), "mutation-lines")
+        self.assertEqual(target(["scripts/test-mutation-threshold.sh"]), "mutation")
+        self.assertEqual(target(None), "mutation")
+
+    def test_diff_includes_both_sides_of_rename(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            original = os.getcwd()
+            self.addCleanup(os.chdir, original)
+            os.chdir(tmp)
+            def git(*args):
+                subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", *args], check=True)
+            git("init", "-q")
+            Path("old path").write_text("example\n")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            git("mv", "old path", "new\npath")
+            git("commit", "-qm", "rename")
+            self.assertCountEqual(changed_paths("HEAD^"), ["old path", "new\npath"])
+            os.chdir(original)
