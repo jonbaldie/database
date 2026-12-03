@@ -22,7 +22,7 @@ func TestMessgoGateIsPinnedAndRunsWithQuality(t *testing.T) {
 	for _, want := range []string{
 		"MESSGO_VERSION := " + messgoVersion,
 		"MESSGO_MODULE := " + messgoModule,
-		"MESSGO_PATHS := $(shell $(GO) list -f '{{.Dir}}' ./... | tr '\\n' ',' | sed 's/,$$//')",
+		"$(GO) list -f '{{.Dir}}' ./...",
 		"messgo:",
 		"$(GO) run $(MESSGO_MODULE)@$(MESSGO_VERSION) $(MESSGO_PATHS) text $(MESSGO_RULESET) --ignore-tests",
 		"quality: fmt-check vet test build messgo",
@@ -31,14 +31,10 @@ func TestMessgoGateIsPinnedAndRunsWithQuality(t *testing.T) {
 			t.Errorf("Makefile does not contain %q", want)
 		}
 	}
-	if !strings.Contains(workflow, "run: make quality") {
-		t.Error("CI does not run make quality")
-	}
-	if !strings.Contains(workflow, "go-version: 1.26.10") {
-		t.Error("CI does not pin the Go version required to build messgo")
-	}
-	if !strings.Contains(workflow, "run: make mutation") || !strings.Contains(workflow, "GITHUB_BASE_SHA") {
-		t.Error("CI no longer preserves the changed-code mutation gate")
+	for _, required := range []string{"make fmt-check messgo", "make vet", "make build", "scripts/ci/affected.py", "scripts/ci/mutation.py", "GITHUB_BASE_SHA", "go-version-file: go.mod"} {
+		if !strings.Contains(workflow, required) {
+			t.Errorf("CI does not contain %q", required)
+		}
 	}
 	for _, want := range []string{"<rule ref=\"codesize\"", "<rule ref=\"design\""} {
 		if !strings.Contains(ruleset, want) {
@@ -64,6 +60,10 @@ func TestGovulncheckIsPinnedAndRunsOnPullRequests(t *testing.T) {
 	root := repositoryRoot(t)
 	makefile := readFile(t, filepath.Join(root, "Makefile"))
 	workflow := readFile(t, filepath.Join(root, ".github", "workflows", "security.yml"))
+	ci := readFile(t, filepath.Join(root, ".github", "workflows", "ci.yml"))
+	if !strings.Contains(ci, "pull_request:") || !strings.Contains(ci, "run: make vulncheck") {
+		t.Error("CI does not run the vulnerability scan on pull requests")
+	}
 
 	for _, want := range []string{
 		"GOVULNCHECK_VERSION := v1.1.4",
@@ -78,7 +78,7 @@ func TestGovulncheckIsPinnedAndRunsOnPullRequests(t *testing.T) {
 	}
 	for _, want := range []string{
 		"name: Security",
-		"pull_request:\n    branches: [main]",
+		"schedule:",
 		"govulncheck:",
 		"run: make vulncheck",
 	} {

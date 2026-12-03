@@ -127,6 +127,13 @@ if GITHUB_BASE_SHA=missing-base "$gate_script" > "$temporary_directory/invalid-b
 fi
 echo "mutation threshold regression: an invalid base was rejected"
 
+unrelated="$(git commit-tree HEAD^{tree} -m 'unrelated history')"
+if GITHUB_BASE_SHA="$unrelated" "$gate_script" > "$temporary_directory/unrelated.log" 2>&1; then
+	echo "mutation threshold regression: a failed diff passed the gate" >&2
+	exit 1
+fi
+echo "mutation threshold regression: a failed diff was rejected"
+
 if ! cmp -s "$temporary_directory/report.expected" report.json; then
 	echo "mutation threshold regression: an existing report was overwritten" >&2
 	exit 1
