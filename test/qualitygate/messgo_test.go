@@ -60,6 +60,10 @@ func TestGovulncheckIsPinnedAndRunsOnPullRequests(t *testing.T) {
 	root := repositoryRoot(t)
 	makefile := readFile(t, filepath.Join(root, "Makefile"))
 	workflow := readFile(t, filepath.Join(root, ".github", "workflows", "security.yml"))
+	ci := readFile(t, filepath.Join(root, ".github", "workflows", "ci.yml"))
+	if !strings.Contains(ci, "pull_request:") || !strings.Contains(ci, "run: make vulncheck") {
+		t.Error("CI does not run the vulnerability scan on pull requests")
+	}
 
 	for _, want := range []string{
 		"GOVULNCHECK_VERSION := v1.1.4",
@@ -74,7 +78,7 @@ func TestGovulncheckIsPinnedAndRunsOnPullRequests(t *testing.T) {
 	}
 	for _, want := range []string{
 		"name: Security",
-		"pull_request:",
+		"schedule:",
 		"govulncheck:",
 		"run: make vulncheck",
 	} {

@@ -19,10 +19,17 @@ if [[ -z "$base" ]]; then
 fi
 git rev-parse --verify "$base^{commit}" >/dev/null
 
+temporary_directory="$(mktemp -d)"
+trap 'rm -rf "$temporary_directory"' EXIT
+paths="$temporary_directory/paths"
+git diff --no-renames --name-only -z "$base"...HEAD -- > "$paths"
+git diff --no-renames --cached --name-only -z -- >> "$paths"
+git diff --no-renames --name-only -z -- >> "$paths"
+LC_ALL=C sort -zu "$paths" > "$paths.sorted"
 files=()
-while IFS= read -r file; do
-	[[ -f "$file" ]] && files+=("$file")
-done < <({ git diff --name-only "$base"...HEAD; git diff --cached --name-only; git diff --name-only; } | sort -u | sed -nE '/\.go$/p' | grep -vE '(_test\.go|^$)' || true)
+while IFS= read -r -d '' file; do
+	[[ -f "$file" && "$file" == *.go && "$file" != *_test.go ]] && files+=("$file")
+done < "$paths.sorted"
 if ((${#files[@]} == 0)); then
 	echo "mutation threshold: no changed production Go files"
 	exit 0
@@ -49,8 +56,6 @@ minimum="$(awk -v threshold="$threshold" 'BEGIN {
 	print threshold * 100
 }')" || { echo "mutation threshold: MUTATION_THRESHOLD must be between 0 and 1" >&2; exit 1; }
 
-temporary_directory="$(mktemp -d)"
-trap 'rm -rf "$temporary_directory"' EXIT
 export GOCACHE="${GOCACHE:-$temporary_directory/cache}"
 # Include code without tests. Keep existing reports intact.
 printf 'skip_without_test: false\njson_output: false\n' > "$temporary_directory/config.yml"

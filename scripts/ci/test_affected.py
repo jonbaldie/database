@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import subprocess
@@ -6,6 +7,17 @@ import unittest
 
 from affected import changed_paths, select, test_inputs
 from mutation import target
+
+
+@contextmanager
+def temporary_repo():
+    original = Path.cwd()
+    with tempfile.TemporaryDirectory() as tmp:
+        os.chdir(tmp)
+        try:
+            yield
+        finally:
+            os.chdir(original)
 
 
 class Selection(unittest.TestCase):
@@ -25,6 +37,8 @@ class Selection(unittest.TestCase):
             "scripts/compatibility/php.php": {"test/blackbox"},
             "go.mod": set(self.inputs),
             "internal/removed/package.go": set(self.inputs),
+            "docs/new-fixture.json": set(self.inputs),
+            "docs/new-fixture.md": set(self.inputs),
             "new-input": set(self.inputs),
         }
         for path, expected in cases.items():
@@ -36,6 +50,20 @@ class Selection(unittest.TestCase):
         self.assertTrue({"internal/mysql", "cmd/database", "scripts/performance", "test/blackbox", "test/qualitygate"} <= selected)
         self.assertNotIn("internal/credential", selected)
 
+    def test_binary_built_without_race(self):
+        with temporary_repo():
+            Path("go.mod").write_text("module example.com/probe\n\ngo 1.26\n")
+            for pkg in ("cmd/database", "test/blackbox", "scripts/performance"):
+                Path(pkg).mkdir(parents=True)
+                Path(pkg, "main.go").write_text("package main\nfunc main() {}\n")
+                Path(pkg, "main_test.go").write_text("package main\nimport \"testing\"\nfunc TestProbe(t *testing.T) {}\n")
+            Path("normal").mkdir()
+            Path("normal/input.go").write_text("package normal\n")
+            Path("cmd/database/normal.go").write_text('//go:build !race\n\npackage main\nimport _ "example.com/probe/normal"\n')
+            inputs = test_inputs()
+            consumers = {package for package, deps in inputs.items() if "normal" in deps}
+            self.assertEqual(consumers, {"test/blackbox", "scripts/performance"})
+
     def test_mutation_scope(self):
         self.assertIsNone(target(["internal/mysql/mysql_test.go"]))
         self.assertEqual(target(["internal/mysql/mysql.go"]), "mutation-lines")
@@ -43,10 +71,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(target(None), "mutation")
 
     def test_diff_includes_both_sides_of_rename(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            original = os.getcwd()
-            self.addCleanup(os.chdir, original)
-            os.chdir(tmp)
+        with temporary_repo():
             def git(*args):
                 subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", *args], check=True)
             git("init", "-q")
@@ -56,4 +81,3 @@ class Selection(unittest.TestCase):
             git("mv", "old path", "new\npath")
             git("commit", "-qm", "rename")
             self.assertCountEqual(changed_paths("HEAD^"), ["old path", "new\npath"])
-            os.chdir(original)

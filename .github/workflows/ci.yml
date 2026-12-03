@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [lint, typecheck, build, tests, mutation]
+        check: [lint, typecheck, build, tests, mutation, govulncheck]
     env:
       GITHUB_BASE_SHA: ${{ github.event.pull_request.base.sha }}
     steps:
@@ -43,6 +43,8 @@ jobs:
         run: make vet
       - if: matrix.check == 'build'
         run: make build
+      - if: matrix.check == 'govulncheck'
+        run: make vulncheck
       - if: matrix.check == 'tests'
         shell: bash
         run: |

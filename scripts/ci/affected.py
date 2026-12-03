@@ -8,6 +8,7 @@ import subprocess
 
 BINARY_TESTS = {"test/blackbox", "scripts/performance"}
 QUALITY = "test/qualitygate"
+PROSE = {"README.md", "CHANGELOG.md", "AGENTS.md", "CODING_STANDARDS.md", "COMPATIBILITY.md", "GLOSSARY.md"}
 
 
 def test_inputs():
@@ -23,8 +24,9 @@ def test_inputs():
     for package, directory in directories.items():
         if package + ".test" in dependencies:
             inputs[directory] = {directory} | {directories[p] for p in dependencies[package + ".test"] if p in directories}
-        if directory == "cmd/database" and " " not in package and not package.endswith(".test"):
-            binary_inputs = {directory} | {directories[p] for p in dependencies[package] if p in directories}
+    template = '{{with .Module}}{{if .Main}}{{$.Dir}}{{end}}{{end}}'
+    binary = subprocess.check_output(["go", "list", "-deps", "-f", template, "./cmd/database"], text=True)
+    binary_inputs = {os.path.relpath(directory) for directory in binary.splitlines() if directory}
     for package in BINARY_TESTS:
         inputs[package].update(binary_inputs)
     return inputs
@@ -36,7 +38,7 @@ def select(paths, inputs):
     evidence = {item for story in inventory["stories"] for item in story["evidence"]}
     for path in paths:
         directory = str(Path(path).parent)
-        if path in evidence or path == "docs/conformance-evidence.json":
+        if path in evidence:
             selected.add(QUALITY)
         if directory == "test/blackbox" and path.endswith(".go"):
             selected.add(QUALITY)
@@ -50,7 +52,9 @@ def select(paths, inputs):
             selected.add(directory)
         elif path.endswith(".go") and any(directory in deps for deps in inputs.values()):
             selected.update(p for p, deps in inputs.items() if directory in deps)
-        elif path.startswith(("docs/", ".agents/", ".claude/")) or (directory == "." and path.endswith(".md")):
+        elif path in {"docs/conformance-evidence.md", "docs/conformance-evidence.json"}:
+            selected.add(QUALITY)
+        elif path in PROSE or (path in evidence and path.endswith(".md")):
             continue
         else:
             return set(inputs)
