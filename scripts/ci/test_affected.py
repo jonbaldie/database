@@ -2,11 +2,14 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
 from affected import changed_paths, select, test_inputs
 from mutation import target
+
+SELECTOR = Path(__file__).resolve().with_name("affected.py")
 
 
 @contextmanager
@@ -50,7 +53,7 @@ class Selection(unittest.TestCase):
         self.assertTrue({"internal/mysql", "cmd/database", "scripts/performance", "test/blackbox", "test/qualitygate"} <= selected)
         self.assertNotIn("internal/credential", selected)
 
-    def test_binary_built_without_race(self):
+    def test_build_modes(self):
         with temporary_repo():
             Path("go.mod").write_text("module example.com/probe\n\ngo 1.26\n")
             for pkg in ("cmd/database", "test/blackbox", "scripts/performance"):
@@ -63,6 +66,13 @@ class Selection(unittest.TestCase):
             inputs = test_inputs()
             consumers = {package for package, deps in inputs.items() if "normal" in deps}
             self.assertEqual(consumers, {"test/blackbox", "scripts/performance"})
+
+            Path("standalone").mkdir()
+            Path("standalone/race.go").write_text("//go:build race\n\npackage standalone\nvar _ = missingRaceSymbol\n")
+            full = subprocess.run([sys.executable, SELECTOR], env={**os.environ, "GITHUB_BASE_SHA": ""},
+                                  capture_output=True, text=True)
+            self.assertNotEqual(full.returncode, 0)
+            self.assertIn("undefined: missingRaceSymbol", full.stderr)
 
     def test_mutation_scope(self):
         self.assertIsNone(target(["internal/mysql/mysql_test.go"]))

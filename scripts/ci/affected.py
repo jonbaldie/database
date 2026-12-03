@@ -73,7 +73,8 @@ def main():
     print(f"Selected {len(packages)}/{len(inputs)} race-test packages:", *sorted(packages), flush=True)
     if packages:
         # Subprocess builds and repository fixtures are not all in Go's test-result cache key.
-        subprocess.run(["go", "test", "-race", "-count=1", *("./" + p for p in sorted(packages))], check=True)
+        targets = ["./..."] if packages == set(inputs) else ["./" + p for p in sorted(packages)]
+        subprocess.run(["go", "test", "-race", "-count=1", *targets], check=True)
 
 
 if __name__ == "__main__":
