@@ -1107,7 +1107,7 @@ func (s *catalogExecutor) showDatabases() *queryResult {
 	for _, namespace := range sortedNamespaces(s.metadataDefinition()) {
 		names = append(names, namespace.Name)
 	}
-	sort.Strings(names)
+	sort.Slice(names, func(i, j int) bool { return catalog.Key(names[i]) < catalog.Key(names[j]) })
 	rows := make([][]string, len(names))
 	for index, name := range names {
 		rows[index] = []string{name}

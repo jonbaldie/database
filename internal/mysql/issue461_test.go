@@ -172,3 +172,20 @@ func TestIssue461EmptyGrantNamespace(t *testing.T) {
 		t.Fatalf("readGrant empty = %q %q, want empty", privilege, namespace)
 	}
 }
+
+// SHOW DATABASES must keep canonical order, not byte order.
+func TestIssue461ShowDatabasesFollowsCatalogKey(t *testing.T) {
+	executor := ddlExecutorForTest(t)
+	seedSQL(t, executor, "CREATE DATABASE `z`", "CREATE DATABASE `ß`")
+	result, err := executeStatement(executor, "SHOW DATABASES")
+	if err != nil {
+		t.Fatalf("show databases: %v", err)
+	}
+	index := map[string]int{}
+	for i, row := range result.rows {
+		index[row[0]] = i
+	}
+	if index["ß"] > index["z"] {
+		t.Fatalf("rows = %#v, want ß before z", result.rows)
+	}
+}
