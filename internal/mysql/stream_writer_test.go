@@ -186,7 +186,7 @@ func TestStreamWriterWriteOK(t *testing.T) {
 	buf := &bytes.Buffer{}
 	writer := NewStreamWriter(buf, 1, 1024)
 
-	if err := writer.WriteOK(10, 2); err != nil {
+	if err := writer.WriteOK(10, 300, 2); err != nil {
 		t.Fatalf("WriteOK: %v", err)
 	}
 
@@ -205,6 +205,10 @@ func TestStreamWriterWriteOK(t *testing.T) {
 	// affected 10
 	if payload[1] != 10 {
 		t.Fatalf("affected = %d, want 10", payload[1])
+	}
+	// last insert ID 300 is length-encoded as 0xfc, 0x2c, 0x01.
+	if payload[2] != 0xfc || payload[3] != 0x2c || payload[4] != 0x01 {
+		t.Fatalf("last insert ID bytes = %x, want fc2c01", payload[2:5])
 	}
 	// warnings at end: byte(2), byte(0)
 	warnings := uint16(payload[len(payload)-2]) | uint16(payload[len(payload)-1])<<8
