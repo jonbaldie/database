@@ -185,6 +185,12 @@ func TestIssue461ShowDatabasesFollowsCatalogKey(t *testing.T) {
 	for i, row := range result.rows {
 		index[row[0]] = i
 	}
+	if _, ok := index["ß"]; !ok {
+		t.Fatalf("rows = %#v, want ß present", result.rows)
+	}
+	if _, ok := index["z"]; !ok {
+		t.Fatalf("rows = %#v, want z present", result.rows)
+	}
 	if index["ß"] > index["z"] {
 		t.Fatalf("rows = %#v, want ß before z", result.rows)
 	}
