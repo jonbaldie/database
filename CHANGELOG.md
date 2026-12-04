@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Reported the first newly generated `AUTO_INCREMENT` value as the OK-packet last insert ID for `INSERT`, `INSERT ... SELECT`, and `REPLACE` statements, through text and prepared execution. Statements that generate no value report zero.
+
 ## [0.2.22] - 2026-11-08
 
 ### Fixed

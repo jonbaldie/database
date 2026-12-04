@@ -700,12 +700,13 @@ type sqlDiagnostic struct {
 }
 
 type queryResult struct {
-	columns  []string
-	rows     [][]string
-	metadata []columnMetadata
-	affected uint64
-	warnings uint16
-	stream   queryRowStream
+	columns      []string
+	rows         [][]string
+	metadata     []columnMetadata
+	affected     uint64
+	lastInsertID uint64
+	warnings     uint16
+	stream       queryRowStream
 	// release owns resources allocated before row delivery starts.
 	release func()
 	// nulls mirrors rows. A true entry is encoded as SQL NULL instead of an
@@ -870,11 +871,11 @@ func (s *queryExecutor) writeQueryResult(connection net.Conn, sequence byte, que
 	}
 	warnings := s.statements.session.diagnosticCount()
 	if result == nil {
-		return writer.WriteOK(0, warnings)
+		return writer.WriteOK(0, 0, warnings)
 	}
 	result.warnings = warnings
 	if len(result.columns) == 0 {
-		return writer.WriteOK(result.affected, warnings)
+		return writer.WriteOK(result.affected, result.lastInsertID, warnings)
 	}
 	if err := writer.WriteResultSet(result, ResultModeText); err != nil {
 		if writer.PacketsWritten() == 0 {
@@ -1137,11 +1138,11 @@ func (s *textStatementExecutor) relationStatement(query, lower string) (*queryRe
 	case strings.HasPrefix(lower, "create table "):
 		return nil, true, createTable(&relations, query)
 	case strings.HasPrefix(lower, "insert into "):
-		affected, err := insertRows(&relations, query)
-		return &queryResult{affected: affected}, true, err
+		affected, lastInsertID, err := insertRows(&relations, query)
+		return &queryResult{affected: affected, lastInsertID: lastInsertID}, true, err
 	case strings.HasPrefix(lower, "replace "):
-		affected, err := replaceRows(&relations, query)
-		return &queryResult{affected: affected}, true, err
+		affected, lastInsertID, err := replaceRows(&relations, query)
+		return &queryResult{affected: affected, lastInsertID: lastInsertID}, true, err
 	case strings.HasPrefix(lower, "update "):
 		affected, err := updateRows(&relations, query)
 		return &queryResult{affected: affected}, true, err
@@ -1881,37 +1882,38 @@ func mutateTableRows(definition *catalog.Definition, namespaceName, tableName st
 	return nil
 }
 
-func insertRows(s *relationExecutor, query string) (uint64, error) {
+func insertRows(s *relationExecutor, query string) (uint64, uint64, error) {
 	input, assignments, upsert, err := splitInsertOnDuplicate(query)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if upsert {
 		return upsertRows(s, input, assignments)
 	}
 	plan, err := makeInsertionPlan(s, input)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	var affected uint64
+	var affected, lastInsertID uint64
 	action := func(definition *catalog.Definition) error {
 		return mutateTableRows(definition, plan.namespace, plan.name, func(table *catalog.Table) error {
 			currentPlan := plan
 			currentPlan.table = *table
-			rows, count, state, err := applyInsertPlan(currentPlan)
+			rows, count, state, _, err := applyInsertPlan(currentPlan)
 			if err != nil {
 				return err
 			}
 			table.Rows = rows
 			setAutoIncrementState(table, state)
 			affected = count
+			lastInsertID = state.firstGenerated
 			return nil
 		})
 	}
 	if err := s.mutateCatalog(action); err != nil {
-		return 0, catalogMutationFailure(err, sqlFailure{1105, "HY000", err.Error()})
+		return 0, 0, catalogMutationFailure(err, sqlFailure{1105, "HY000", err.Error()})
 	}
-	return affected, nil
+	return affected, lastInsertID, nil
 }
 
 // splitInsertOnDuplicate keeps the INSERT value input separate from the
@@ -1930,15 +1932,16 @@ func splitInsertOnDuplicate(query string) (string, string, bool, error) {
 	return input, assignments, true, nil
 }
 
-func upsertRows(s *relationExecutor, query, assignments string) (uint64, error) {
+func upsertRows(s *relationExecutor, query, assignments string) (uint64, uint64, error) {
 	plan, err := makeUpsertPlan(s, query, assignments)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	_, affected, _, err := applyUpsertPlan(plan)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
+	var lastInsertID uint64
 	action := func(definition *catalog.Definition) error {
 		return mutateTableRows(definition, plan.insert.namespace, plan.insert.name, func(table *catalog.Table) error {
 			currentPlan := plan
@@ -1949,13 +1952,14 @@ func upsertRows(s *relationExecutor, query, assignments string) (uint64, error) 
 			}
 			table.Rows = rows
 			setAutoIncrementState(table, state)
+			lastInsertID = state.firstGenerated
 			return nil
 		})
 	}
 	if err := s.mutateCatalog(action); err != nil {
-		return 0, catalogMutationFailure(err, sqlFailure{1105, "HY000", err.Error()})
+		return 0, 0, catalogMutationFailure(err, sqlFailure{1105, "HY000", err.Error()})
 	}
-	return affected, nil
+	return affected, lastInsertID, nil
 }
 
 type upsertPlan struct {
@@ -2059,7 +2063,7 @@ func upsertValuesReference(raw string, indexes map[string]int) (int, bool, error
 func applyUpsertPlan(plan upsertPlan) ([][]string, uint64, autoIncrementState, error) {
 	input := plan.insert
 	input.table.Rows = nil
-	candidates, _, state, err := applyInsertPlan(input)
+	candidates, _, state, generated, err := applyInsertPlan(input)
 	if err != nil {
 		return nil, 0, autoIncrementState{}, err
 	}
@@ -2068,6 +2072,7 @@ func applyUpsertPlan(plan upsertPlan) ([][]string, uint64, autoIncrementState, e
 		return nil, 0, autoIncrementState{}, err
 	}
 	rows, affected := cloneRows(plan.insert.table.Rows), uint64(0)
+	insertedGenerated := uint64(0)
 	for number, candidate := range candidates {
 		var changed uint64
 		rows, changed, state, err = applyUpsertCandidate(plan, indexes, rows, candidate, number+1, state)
@@ -2075,7 +2080,11 @@ func applyUpsertPlan(plan upsertPlan) ([][]string, uint64, autoIncrementState, e
 			return nil, 0, autoIncrementState{}, err
 		}
 		affected += changed
+		if changed == 1 && insertedGenerated == 0 && number < len(generated) {
+			insertedGenerated = generated[number]
+		}
 	}
+	state.firstGenerated = insertedGenerated
 	return rows, affected, state, nil
 }
 
@@ -2159,15 +2168,16 @@ func equalTableRow(left, right []string) bool {
 // row followed by an insert of the submitted row. The final image is committed
 // through mutateCatalog, so all row and cross-table constraints are checked
 // before it becomes visible.
-func replaceRows(s *relationExecutor, query string) (uint64, error) {
+func replaceRows(s *relationExecutor, query string) (uint64, uint64, error) {
 	plan, err := makeReplacePlan(s, query)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	_, affected, _, err := applyReplacePlan(plan)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
+	var lastInsertID uint64
 	action := func(definition *catalog.Definition) error {
 		return mutateTableRows(definition, plan.namespace, plan.name, func(table *catalog.Table) error {
 			currentPlan := plan
@@ -2181,13 +2191,14 @@ func replaceRows(s *relationExecutor, query string) (uint64, error) {
 			}
 			table.Rows = rows
 			setAutoIncrementState(table, state)
+			lastInsertID = state.firstGenerated
 			return nil
 		})
 	}
 	if err := s.mutateCatalog(action); err != nil {
-		return 0, catalogMutationFailure(err, sqlFailure{1105, "HY000", err.Error()})
+		return 0, 0, catalogMutationFailure(err, sqlFailure{1105, "HY000", err.Error()})
 	}
-	return affected, nil
+	return affected, lastInsertID, nil
 }
 
 func makeReplacePlan(s *relationExecutor, query string) (insertPlan, error) {
@@ -2230,7 +2241,7 @@ func applyReplacePlan(plan insertPlan) ([][]string, uint64, autoIncrementState, 
 func replacementCandidates(plan insertPlan) ([][]string, autoIncrementState, error) {
 	input := plan
 	input.table.Rows = nil
-	candidates, _, state, err := applyInsertPlan(input)
+	candidates, _, state, _, err := applyInsertPlan(input)
 	return candidates, state, err
 }
 
@@ -2586,23 +2597,26 @@ func insertColumnIndexes(table catalog.Table, columns []string) ([]int, error) {
 	return result, nil
 }
 
-func applyInsertPlan(plan insertPlan) ([][]string, uint64, autoIncrementState, error) {
+func applyInsertPlan(plan insertPlan) ([][]string, uint64, autoIncrementState, []uint64, error) {
 	if err := validateInsertColumnDefaults(plan.table, plan.columns); err != nil {
-		return nil, 0, autoIncrementState{}, err
+		return nil, 0, autoIncrementState{}, nil, err
 	}
 	added := make([][]string, 0, len(plan.groups))
+	generated := make([]uint64, 0, len(plan.groups))
 	state := autoIncrementStateForTable(plan.table)
 	rowNumber := 1
 	for _, group := range plan.groups {
 		row, err := insertPlanRow(plan, group, rowNumber)
 		if err != nil {
-			return nil, 0, autoIncrementState{}, err
+			return nil, 0, autoIncrementState{}, nil, err
 		}
-		state, err = fillAutoIncrementValue(plan.table, row, state, rowNumber)
+		var value uint64
+		state, value, err = fillAutoIncrementValue(plan.table, row, state, rowNumber)
 		if err != nil {
-			return nil, 0, autoIncrementState{}, err
+			return nil, 0, autoIncrementState{}, nil, err
 		}
 		added = append(added, row)
+		generated = append(generated, value)
 		rowNumber++
 	}
 	rows := plan.table.Rows
@@ -2611,7 +2625,7 @@ func applyInsertPlan(plan insertPlan) ([][]string, uint64, autoIncrementState, e
 		copy(owned, rows)
 		rows = owned
 	}
-	return append(rows, added...), uint64(len(added)), state, nil
+	return append(rows, added...), uint64(len(added)), state, generated, nil
 }
 
 func insertPlanRow(plan insertPlan, group []string, rowNumber int) ([]string, error) {
@@ -4637,11 +4651,11 @@ func (s *preparedExecution) executePrepared(connection net.Conn, sequence byte, 
 	}
 	warnings := s.session.diagnosticCount()
 	if result == nil {
-		return writer.WriteOK(0, warnings)
+		return writer.WriteOK(0, 0, warnings)
 	}
 	result.warnings = warnings
 	if len(result.columns) == 0 {
-		return writer.WriteOK(result.affected, warnings)
+		return writer.WriteOK(result.affected, result.lastInsertID, warnings)
 	}
 	if err := writer.WriteResultSet(result, ResultModeBinary); err != nil {
 		if writer.PacketsWritten() == 0 {
