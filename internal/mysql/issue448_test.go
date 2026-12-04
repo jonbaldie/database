@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 
@@ -108,18 +109,28 @@ func TestIssue448AutoIncrementLastInsertID(t *testing.T) {
 	}
 	defer rows.Close()
 	stored := [][2]string{{"1", "one"}, {"2", "two"}, {"3", "three"}, {"11", "after-explicit"}}
-	for _, want := range stored {
+	for wantIndex, want := range stored {
 		if !rows.Next() {
-			break
+			t.Fatalf("missing stored row %d with label %q", wantIndex+1, want[1])
 		}
 		var id int
 		var label string
 		if err := rows.Scan(&id, &label); err != nil {
 			t.Fatalf("scan stored row: %v", err)
 		}
-		if label != want[1] {
-			t.Fatalf("stored row = (%d, %q), want id with label %q", id, label, want[1])
+		wantID, err := strconv.Atoi(want[0])
+		if err != nil {
+			t.Fatal(err)
 		}
+		if label != want[1] || id != wantID {
+			t.Fatalf("stored row = (%d, %q), want (%d, %q)", id, label, wantID, want[1])
+		}
+	}
+	if rows.Next() {
+		t.Fatal("unexpected extra stored row")
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("stored rows err: %v", err)
 	}
 }
 
@@ -238,6 +249,29 @@ func TestIssue448UpsertReplaceAndPlainTable(t *testing.T) {
 		t.Fatalf("plain insert: %v", err)
 	}
 	assertLastInsertIDAndAffected(t, res, 0, 1, "plain table")
+}
+
+func TestIssue448DefaultAndSetForms(t *testing.T) {
+	db := openIssue448TestDB(t)
+	for _, query := range []string{
+		"CREATE DATABASE trial",
+		"USE trial",
+		"CREATE TABLE dflt (id BIGINT PRIMARY KEY AUTO_INCREMENT, label VARCHAR(20) NOT NULL DEFAULT 'dflt')",
+	} {
+		if _, err := db.Exec(query); err != nil {
+			t.Fatalf("setup %q: %v", query, err)
+		}
+	}
+	res, err := db.Exec("INSERT INTO dflt (id, label) VALUES (DEFAULT, 'via-default')")
+	if err != nil {
+		t.Fatalf("default value insert: %v", err)
+	}
+	assertLastInsertIDAndAffected(t, res, 1, 1, "insert default value")
+	res, err = db.Exec("INSERT INTO dflt SET label = 'via-set'")
+	if err != nil {
+		t.Fatalf("insert set: %v", err)
+	}
+	assertLastInsertIDAndAffected(t, res, 2, 1, "insert set")
 }
 
 func TestIssue448OKPacketEncodesGeneratedIDAbove250(t *testing.T) {
