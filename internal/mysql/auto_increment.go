@@ -8,8 +8,9 @@ import (
 )
 
 type autoIncrementState struct {
-	next      uint64
-	exhausted bool
+	next           uint64
+	exhausted      bool
+	firstGenerated uint64
 }
 
 func autoIncrementColumns(table catalog.Table) []int {
@@ -155,32 +156,40 @@ func autoIncrementLimit(table catalog.Table, column int) (uint64, error) {
 	return uint64(numeric.smax), nil
 }
 
-func fillAutoIncrementValue(table catalog.Table, row []string, state autoIncrementState, rowNumber int) (autoIncrementState, error) {
+func fillAutoIncrementValue(table catalog.Table, row []string, state autoIncrementState, rowNumber int) (autoIncrementState, uint64, error) {
 	column, ok := autoIncrementColumn(table)
 	if !ok {
-		return state, nil
+		return state, 0, nil
 	}
 	limit, err := autoIncrementLimit(table, column)
 	if err != nil {
-		return state, err
+		return state, 0, err
 	}
 	if row[column] == storedSQLNullValue {
-		if state.exhausted || state.next == 0 || state.next > limit {
-			return state, autoIncrementOverflow(table.Columns[column], rowNumber)
-		}
-		row[column] = strconv.FormatUint(state.next, 10)
-		if state.next == limit {
-			state.exhausted = true
-		} else {
-			state.next++
-		}
-		return state, nil
+		return allocateGeneratedAutoIncrement(table, row, column, limit, state, rowNumber)
 	}
 	value, positive := autoIncrementPositiveValue(row[column])
 	if positive {
 		state = advanceAutoIncrement(state, value, limit)
 	}
-	return state, nil
+	return state, 0, nil
+}
+
+func allocateGeneratedAutoIncrement(table catalog.Table, row []string, column int, limit uint64, state autoIncrementState, rowNumber int) (autoIncrementState, uint64, error) {
+	if state.exhausted || state.next == 0 || state.next > limit {
+		return state, 0, autoIncrementOverflow(table.Columns[column], rowNumber)
+	}
+	generated := state.next
+	if state.firstGenerated == 0 {
+		state.firstGenerated = generated
+	}
+	row[column] = strconv.FormatUint(generated, 10)
+	if generated == limit {
+		state.exhausted = true
+	} else {
+		state.next++
+	}
+	return state, generated, nil
 }
 
 func advanceAutoIncrement(state autoIncrementState, value, limit uint64) autoIncrementState {

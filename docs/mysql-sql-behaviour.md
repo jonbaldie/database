@@ -190,6 +190,19 @@ side is either a scalar literal or `VALUES(column)`, which means the submitted
 candidate value. The server does not negotiate `CLIENT_FOUND_ROWS`, so an
 unchanged update remains zero through both text and prepared execution.
 
+The OK packet reports the first newly generated `AUTO_INCREMENT` value in an
+`INSERT`, `INSERT ... SELECT`, or `REPLACE` statement. If the statement generates
+no value, the OK packet reports zero. An omitted column, `NULL`, and `DEFAULT`
+generate a value. An explicit non-null value does not generate a value and does
+not change the reported value. An update-only `ON DUPLICATE KEY UPDATE` reports
+zero. The first newly inserted generated value is reported. The rule applies to
+text and prepared statements. A failed statement returns an error and reports no
+id. `UPDATE`, `DELETE`, `CREATE`, and tables without `AUTO_INCREMENT` report
+zero.
+
+This product stores an explicit zero and reports zero. MySQL treats an explicit
+zero as a request to generate a value. This product does not do that.
+
 The server canonicalizes all submitted rows and then validates the final table
 and database namespace state before it publishes the statement. A type error,
 duplicate, check, not-null, or foreign-key error has no partial effect. This
@@ -286,8 +299,10 @@ parser organization, collation machinery, or storage layout.
 
 The server supports B-tree primary, unique, secondary, composite, prefix, and
 functional indexes. A key part is ascending by default and can be descending.
-Indexes are visible by default; an invisible secondary index is maintained but
-is not chosen automatically. A primary index cannot be invisible.
+Indexes are visible by default; an invisible secondary or unique index is
+maintained but is not chosen automatically. A unique key declared in a table
+definition can be made invisible like any other unique index. A primary index
+cannot be invisible.
 
 `CREATE INDEX`, `CREATE UNIQUE INDEX`, `DROP INDEX`, and the corresponding
 `ALTER TABLE` index actions are supported. `SHOW INDEX` and `SHOW CREATE TABLE`

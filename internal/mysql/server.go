@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jonbaldie/database/internal/buildinfo"
 	"github.com/jonbaldie/database/internal/catalog"
 	"github.com/jonbaldie/database/internal/credential"
 	"github.com/jonbaldie/database/internal/instance"
@@ -175,7 +176,7 @@ type connectionRegistry struct {
 // New retains a small unauthenticated protocol probe seam for callers that do
 // not attach an initialized instance. A serving database uses NewWithConfig.
 func New(address string) (*Server, error) {
-	return NewWithConfig(address, Config{Version: "0.2.0-dev"})
+	return NewWithConfig(address, Config{})
 }
 
 func NewWithConfig(address string, config Config) (*Server, error) {
@@ -218,7 +219,7 @@ func NewWithConfig(address string, config Config) (*Server, error) {
 
 func normalizedConfig(config Config) Config {
 	if config.Version == "" {
-		config.Version = "0.2.0-dev"
+		config.Version = buildinfo.ProductVersion
 	}
 	if config.MaxPreparedStmtCount == 0 {
 		config.MaxPreparedStmtCount = 4096
@@ -464,7 +465,6 @@ type session struct {
 	database        string
 	initialDB       string
 	timeZone        string
-	initialTimeZone string
 	settings        sessionSettings
 	statements      map[uint32]*preparedStatement
 	prepared        preparedCounters
@@ -700,12 +700,15 @@ type sqlDiagnostic struct {
 }
 
 type queryResult struct {
-	columns  []string
-	rows     [][]string
-	metadata []columnMetadata
-	affected uint64
-	warnings uint16
-	stream   queryRowStream
+	columns      []string
+	rows         [][]string
+	metadata     []columnMetadata
+	affected     uint64
+	lastInsertID uint64
+	warnings     uint16
+	stream       queryRowStream
+	// release owns resources allocated before row delivery starts.
+	release func()
 	// nulls mirrors rows. A true entry is encoded as SQL NULL instead of an
 	// empty string. Metadata uses this for facts that the catalog does not
 	// retain, rather than inventing compatibility values.
@@ -713,6 +716,16 @@ type queryResult struct {
 	// filterTypes mirrors columns with the SQL types that SHOW ... WHERE
 	// compares. An empty entry, or a missing slice, compares as VARCHAR.
 	filterTypes []string
+}
+
+// close releases result resources even when delivery never starts. Consumers
+// must close results on both success and failure. Repeated closure is safe.
+func (r *queryResult) close() {
+	if r != nil && r.release != nil {
+		release := r.release
+		r.release = nil
+		release()
+	}
 }
 
 // columnMetadata is the complete ColumnDefinition41 contract for one result
@@ -732,6 +745,7 @@ const informationSchemaName = "information_schema"
 type informationSchemaColumn struct {
 	name     string
 	typeName string
+	notNull  bool
 }
 
 type informationSchemaView struct {
@@ -739,35 +753,15 @@ type informationSchemaView struct {
 	columns []informationSchemaColumn
 }
 
-// This is the deliberately small, read-only metadata subset. It exposes only
-// facts owned by the current catalog; unsupported MySQL physical attributes
-// are not represented.
+// This is the closed, read-only metadata surface. Unsupported physical facts
+// in contracted views are SQL NULL.
 var informationSchemaViews = []informationSchemaView{
 	{
 		name:    "schemata",
 		columns: []informationSchemaColumn{{name: "SCHEMA_NAME", typeName: "VARCHAR(64)"}},
 	},
-	{
-		name: "tables",
-		columns: []informationSchemaColumn{
-			{name: "TABLE_SCHEMA", typeName: "VARCHAR(64)"},
-			{name: "TABLE_NAME", typeName: "VARCHAR(64)"},
-			{name: "TABLE_TYPE", typeName: "VARCHAR(64)"},
-			{name: "AUTO_INCREMENT", typeName: "BIGINT"},
-		},
-	},
-	{
-		name: "columns",
-		columns: []informationSchemaColumn{
-			{name: "TABLE_SCHEMA", typeName: "VARCHAR(64)"},
-			{name: "TABLE_NAME", typeName: "VARCHAR(64)"},
-			{name: "COLUMN_NAME", typeName: "VARCHAR(64)"},
-			{name: "ORDINAL_POSITION", typeName: "INT"},
-			{name: "DATA_TYPE", typeName: "VARCHAR(64)"},
-			{name: "COLUMN_TYPE", typeName: "VARCHAR(255)"},
-			{name: "EXTRA", typeName: "VARCHAR(30)"},
-		},
-	},
+	{name: "tables", columns: informationSchemaTableColumns},
+	{name: "columns", columns: informationSchemaColumnColumns},
 	{name: "statistics", columns: []informationSchemaColumn{
 		{name: "TABLE_CATALOG", typeName: "VARCHAR(64)"},
 		{name: "TABLE_SCHEMA", typeName: "VARCHAR(64)"},
@@ -877,11 +871,11 @@ func (s *queryExecutor) writeQueryResult(connection net.Conn, sequence byte, que
 	}
 	warnings := s.statements.session.diagnosticCount()
 	if result == nil {
-		return writer.WriteOK(0, warnings)
+		return writer.WriteOK(0, 0, warnings)
 	}
 	result.warnings = warnings
 	if len(result.columns) == 0 {
-		return writer.WriteOK(result.affected, warnings)
+		return writer.WriteOK(result.affected, result.lastInsertID, warnings)
 	}
 	if err := writer.WriteResultSet(result, ResultModeText); err != nil {
 		if writer.PacketsWritten() == 0 {
@@ -930,30 +924,6 @@ func (s *textStatementExecutor) statementHandlers() []statementHandler {
 		s.relationStatement,
 		s.operationStatement,
 	}
-}
-
-func (s *textStatementExecutor) setTimeZone(query string) (bool, error) {
-	assignment := strings.TrimSpace(query[len("SET "):])
-	lhs, value, found := strings.Cut(assignment, "=")
-	if !found {
-		return false, nil
-	}
-	switch strings.ToLower(strings.TrimSpace(lhs)) {
-	case "time_zone", "session.time_zone", "session time_zone", "@@time_zone", "@@session.time_zone", "@@session time_zone":
-	default:
-		return false, nil
-	}
-	value = strings.TrimSpace(value)
-	if strings.EqualFold(value, "default") {
-		s.timeZone = s.initialTimeZone
-		return true, nil
-	}
-	offset, err := parseFixedOffset(scalar(value))
-	if err != nil {
-		return true, err
-	}
-	s.timeZone = formatFixedOffset(offset)
-	return true, nil
 }
 
 func (s *textStatementExecutor) builtinStatement(query, lower string) (*queryResult, bool, error) {
@@ -1168,11 +1138,11 @@ func (s *textStatementExecutor) relationStatement(query, lower string) (*queryRe
 	case strings.HasPrefix(lower, "create table "):
 		return nil, true, createTable(&relations, query)
 	case strings.HasPrefix(lower, "insert into "):
-		affected, err := insertRows(&relations, query)
-		return &queryResult{affected: affected}, true, err
+		affected, lastInsertID, err := insertRows(&relations, query)
+		return &queryResult{affected: affected, lastInsertID: lastInsertID}, true, err
 	case strings.HasPrefix(lower, "replace "):
-		affected, err := replaceRows(&relations, query)
-		return &queryResult{affected: affected}, true, err
+		affected, lastInsertID, err := replaceRows(&relations, query)
+		return &queryResult{affected: affected, lastInsertID: lastInsertID}, true, err
 	case strings.HasPrefix(lower, "update "):
 		affected, err := updateRows(&relations, query)
 		return &queryResult{affected: affected}, true, err
@@ -1862,7 +1832,11 @@ func canonicalConstraintDefinition(constraint catalog.Constraint) string {
 	case catalog.ConstraintTypePrimary:
 		return "PRIMARY KEY " + columns
 	case catalog.ConstraintTypeUnique:
-		return "CONSTRAINT " + quoteIdentifier(constraint.Name) + " UNIQUE " + columns
+		definition := "CONSTRAINT " + quoteIdentifier(constraint.Name) + " UNIQUE " + columns
+		if constraint.Invisible {
+			definition += " INVISIBLE"
+		}
+		return definition
 	case catalog.ConstraintTypeForeignKey:
 		target := quoteIdentifier(constraint.ReferencedTable)
 		if constraint.ReferencedNamespace != "" {
@@ -1908,37 +1882,38 @@ func mutateTableRows(definition *catalog.Definition, namespaceName, tableName st
 	return nil
 }
 
-func insertRows(s *relationExecutor, query string) (uint64, error) {
+func insertRows(s *relationExecutor, query string) (uint64, uint64, error) {
 	input, assignments, upsert, err := splitInsertOnDuplicate(query)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if upsert {
 		return upsertRows(s, input, assignments)
 	}
 	plan, err := makeInsertionPlan(s, input)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	var affected uint64
+	var affected, lastInsertID uint64
 	action := func(definition *catalog.Definition) error {
 		return mutateTableRows(definition, plan.namespace, plan.name, func(table *catalog.Table) error {
 			currentPlan := plan
 			currentPlan.table = *table
-			rows, count, state, err := applyInsertPlan(currentPlan)
+			rows, count, state, _, err := applyInsertPlan(currentPlan)
 			if err != nil {
 				return err
 			}
 			table.Rows = rows
 			setAutoIncrementState(table, state)
 			affected = count
+			lastInsertID = state.firstGenerated
 			return nil
 		})
 	}
 	if err := s.mutateCatalog(action); err != nil {
-		return 0, catalogMutationFailure(err, sqlFailure{1105, "HY000", err.Error()})
+		return 0, 0, catalogMutationFailure(err, sqlFailure{1105, "HY000", err.Error()})
 	}
-	return affected, nil
+	return affected, lastInsertID, nil
 }
 
 // splitInsertOnDuplicate keeps the INSERT value input separate from the
@@ -1957,15 +1932,16 @@ func splitInsertOnDuplicate(query string) (string, string, bool, error) {
 	return input, assignments, true, nil
 }
 
-func upsertRows(s *relationExecutor, query, assignments string) (uint64, error) {
+func upsertRows(s *relationExecutor, query, assignments string) (uint64, uint64, error) {
 	plan, err := makeUpsertPlan(s, query, assignments)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	_, affected, _, err := applyUpsertPlan(plan)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
+	var lastInsertID uint64
 	action := func(definition *catalog.Definition) error {
 		return mutateTableRows(definition, plan.insert.namespace, plan.insert.name, func(table *catalog.Table) error {
 			currentPlan := plan
@@ -1976,13 +1952,14 @@ func upsertRows(s *relationExecutor, query, assignments string) (uint64, error) 
 			}
 			table.Rows = rows
 			setAutoIncrementState(table, state)
+			lastInsertID = state.firstGenerated
 			return nil
 		})
 	}
 	if err := s.mutateCatalog(action); err != nil {
-		return 0, catalogMutationFailure(err, sqlFailure{1105, "HY000", err.Error()})
+		return 0, 0, catalogMutationFailure(err, sqlFailure{1105, "HY000", err.Error()})
 	}
-	return affected, nil
+	return affected, lastInsertID, nil
 }
 
 type upsertPlan struct {
@@ -2086,7 +2063,7 @@ func upsertValuesReference(raw string, indexes map[string]int) (int, bool, error
 func applyUpsertPlan(plan upsertPlan) ([][]string, uint64, autoIncrementState, error) {
 	input := plan.insert
 	input.table.Rows = nil
-	candidates, _, state, err := applyInsertPlan(input)
+	candidates, _, state, generated, err := applyInsertPlan(input)
 	if err != nil {
 		return nil, 0, autoIncrementState{}, err
 	}
@@ -2095,6 +2072,7 @@ func applyUpsertPlan(plan upsertPlan) ([][]string, uint64, autoIncrementState, e
 		return nil, 0, autoIncrementState{}, err
 	}
 	rows, affected := cloneRows(plan.insert.table.Rows), uint64(0)
+	insertedGenerated := uint64(0)
 	for number, candidate := range candidates {
 		var changed uint64
 		rows, changed, state, err = applyUpsertCandidate(plan, indexes, rows, candidate, number+1, state)
@@ -2102,7 +2080,11 @@ func applyUpsertPlan(plan upsertPlan) ([][]string, uint64, autoIncrementState, e
 			return nil, 0, autoIncrementState{}, err
 		}
 		affected += changed
+		if changed == 1 && insertedGenerated == 0 {
+			insertedGenerated = generated[number]
+		}
 	}
+	state.firstGenerated = insertedGenerated
 	return rows, affected, state, nil
 }
 
@@ -2186,15 +2168,16 @@ func equalTableRow(left, right []string) bool {
 // row followed by an insert of the submitted row. The final image is committed
 // through mutateCatalog, so all row and cross-table constraints are checked
 // before it becomes visible.
-func replaceRows(s *relationExecutor, query string) (uint64, error) {
+func replaceRows(s *relationExecutor, query string) (uint64, uint64, error) {
 	plan, err := makeReplacePlan(s, query)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	_, affected, _, err := applyReplacePlan(plan)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
+	var lastInsertID uint64
 	action := func(definition *catalog.Definition) error {
 		return mutateTableRows(definition, plan.namespace, plan.name, func(table *catalog.Table) error {
 			currentPlan := plan
@@ -2208,13 +2191,14 @@ func replaceRows(s *relationExecutor, query string) (uint64, error) {
 			}
 			table.Rows = rows
 			setAutoIncrementState(table, state)
+			lastInsertID = state.firstGenerated
 			return nil
 		})
 	}
 	if err := s.mutateCatalog(action); err != nil {
-		return 0, catalogMutationFailure(err, sqlFailure{1105, "HY000", err.Error()})
+		return 0, 0, catalogMutationFailure(err, sqlFailure{1105, "HY000", err.Error()})
 	}
-	return affected, nil
+	return affected, lastInsertID, nil
 }
 
 func makeReplacePlan(s *relationExecutor, query string) (insertPlan, error) {
@@ -2257,7 +2241,7 @@ func applyReplacePlan(plan insertPlan) ([][]string, uint64, autoIncrementState, 
 func replacementCandidates(plan insertPlan) ([][]string, autoIncrementState, error) {
 	input := plan
 	input.table.Rows = nil
-	candidates, _, state, err := applyInsertPlan(input)
+	candidates, _, state, _, err := applyInsertPlan(input)
 	return candidates, state, err
 }
 
@@ -2613,23 +2597,26 @@ func insertColumnIndexes(table catalog.Table, columns []string) ([]int, error) {
 	return result, nil
 }
 
-func applyInsertPlan(plan insertPlan) ([][]string, uint64, autoIncrementState, error) {
+func applyInsertPlan(plan insertPlan) ([][]string, uint64, autoIncrementState, []uint64, error) {
 	if err := validateInsertColumnDefaults(plan.table, plan.columns); err != nil {
-		return nil, 0, autoIncrementState{}, err
+		return nil, 0, autoIncrementState{}, nil, err
 	}
 	added := make([][]string, 0, len(plan.groups))
+	generated := make([]uint64, 0, len(plan.groups))
 	state := autoIncrementStateForTable(plan.table)
 	rowNumber := 1
 	for _, group := range plan.groups {
 		row, err := insertPlanRow(plan, group, rowNumber)
 		if err != nil {
-			return nil, 0, autoIncrementState{}, err
+			return nil, 0, autoIncrementState{}, nil, err
 		}
-		state, err = fillAutoIncrementValue(plan.table, row, state, rowNumber)
+		var value uint64
+		state, value, err = fillAutoIncrementValue(plan.table, row, state, rowNumber)
 		if err != nil {
-			return nil, 0, autoIncrementState{}, err
+			return nil, 0, autoIncrementState{}, nil, err
 		}
 		added = append(added, row)
+		generated = append(generated, value)
 		rowNumber++
 	}
 	rows := plan.table.Rows
@@ -2638,7 +2625,7 @@ func applyInsertPlan(plan insertPlan) ([][]string, uint64, autoIncrementState, e
 		copy(owned, rows)
 		rows = owned
 	}
-	return append(rows, added...), uint64(len(added)), state, nil
+	return append(rows, added...), uint64(len(added)), state, generated, nil
 }
 
 func insertPlanRow(plan insertPlan, group []string, rowNumber int) ([]string, error) {
@@ -4186,7 +4173,26 @@ func projectInformationSchemaRows(view informationSchemaView, projection []int, 
 			resultNulls[rowIndex][resultIndex] = row[sourceIndex].null
 		}
 	}
-	return &queryResult{columns: columns, rows: resultRows, nulls: resultNulls}
+	return &queryResult{columns: columns, rows: resultRows, nulls: resultNulls, metadata: informationSchemaMetadata(view, projection)}
+}
+
+// informationSchemaMetadata advertises each view column's declared type, so a
+// relational query compares, orders, and encodes an INT column as a number.
+func informationSchemaMetadata(view informationSchemaView, projection []int) []columnMetadata {
+	table := catalog.Table{Columns: make([]string, len(view.columns)), ColumnTypes: make([]string, len(view.columns)), ColumnAttributes: make([]catalog.ColumnAttribute, len(view.columns))}
+	for index, column := range view.columns {
+		table.Columns[index], table.ColumnTypes[index] = column.name, column.typeName
+		table.ColumnAttributes[index].Nullable = !column.notNull
+	}
+	metadata := tableMetadata("", "", table, projection)
+	for resultIndex, sourceIndex := range projection {
+		if length := informationSchemaEnumLength(view.columns[sourceIndex].typeName); length > 0 {
+			metadata[resultIndex].typ = mysqlTypeString
+			metadata[resultIndex].length = uint32(length * 4)
+			metadata[resultIndex].flags |= informationSchemaEnumFlag
+		}
+	}
+	return metadata
 }
 
 type metadataValue struct {
@@ -4237,7 +4243,7 @@ func informationSchemaTableRows(definition catalog.Definition) [][]metadataValue
 func informationSchemaVirtualTableRows() [][]metadataValue {
 	rows := make([][]metadataValue, len(informationSchemaViews))
 	for index, view := range informationSchemaViews {
-		rows[index] = []metadataValue{{value: informationSchemaName}, {value: view.name}, {value: "SYSTEM VIEW"}, {null: true}}
+		rows[index] = informationSchemaTableRow(informationSchemaName, catalog.Table{Name: view.name}, true)
 	}
 	return rows
 }
@@ -4246,15 +4252,16 @@ func informationSchemaNamespaceTableRows(namespace catalog.Namespace) [][]metada
 	tables := sortedTables(namespace)
 	rows := make([][]metadataValue, len(tables))
 	for index, table := range tables {
-		rows[index] = []metadataValue{{value: namespace.Name}, {value: table.Name}, {value: "BASE TABLE"}, informationSchemaAutoIncrement(table)}
+		rows[index] = informationSchemaTableRow(namespace.Name, table, false)
 	}
 	return rows
 }
 
-func informationSchemaColumnRows(definition catalog.Definition) [][]metadataValue {
+func informationSchemaColumnRows(s *session, definition catalog.Definition) [][]metadataValue {
 	rows := informationSchemaVirtualColumnRows()
 	for _, namespace := range sortedNamespaces(definition) {
-		rows = append(rows, informationSchemaNamespaceColumnRows(namespace)...)
+		privileges := informationSchemaColumnPrivileges(s, definition, namespace.Name)
+		rows = append(rows, informationSchemaNamespaceColumnRows(namespace, privileges)...)
 	}
 	return rows
 }
@@ -4262,28 +4269,27 @@ func informationSchemaColumnRows(definition catalog.Definition) [][]metadataValu
 func informationSchemaVirtualColumnRows() [][]metadataValue {
 	rows := make([][]metadataValue, 0)
 	for _, view := range informationSchemaViews {
-		for index, column := range view.columns {
-			rows = append(rows, informationSchemaColumnRow(informationSchemaName, view.name, column.name, index, metadataValue{value: baseType(column.typeName)}, metadataValue{value: column.typeName}, metadataValue{value: ""}))
+		table := catalog.Table{Name: view.name}
+		for _, column := range view.columns {
+			table.Columns = append(table.Columns, column.name)
+			table.ColumnTypes = append(table.ColumnTypes, column.typeName)
+			table.ColumnAttributes = append(table.ColumnAttributes, catalog.ColumnAttribute{Nullable: !column.notNull})
+		}
+		for index := range table.Columns {
+			rows = append(rows, informationSchemaColumnRow(informationSchemaName, table, index, "select"))
 		}
 	}
 	return rows
 }
 
-func informationSchemaNamespaceColumnRows(namespace catalog.Namespace) [][]metadataValue {
+func informationSchemaNamespaceColumnRows(namespace catalog.Namespace, privileges string) [][]metadataValue {
 	rows := make([][]metadataValue, 0)
 	for _, table := range sortedTables(namespace) {
-		for index, column := range table.Columns {
-			dataType, columnType := informationSchemaType(table, index)
-			rows = append(rows, informationSchemaColumnRow(namespace.Name, table.Name, column, index, dataType, columnType, informationSchemaColumnExtra(table, index)))
+		for index := range table.Columns {
+			rows = append(rows, informationSchemaColumnRow(namespace.Name, table, index, privileges))
 		}
 	}
 	return rows
-}
-
-func informationSchemaColumnRow(namespace, table, column string, index int, dataType, columnType, extra metadataValue) []metadataValue {
-	return []metadataValue{
-		{value: namespace}, {value: table}, {value: column}, {value: strconv.Itoa(index + 1)}, dataType, columnType, extra,
-	}
 }
 
 func informationSchemaAutoIncrement(table catalog.Table) metadataValue {
@@ -4317,7 +4323,11 @@ func baseType(typeName string) string {
 	if open := strings.IndexByte(base, '('); open >= 0 {
 		base = base[:open]
 	}
-	return strings.ToLower(strings.TrimSpace(base))
+	fields := strings.Fields(base)
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.ToLower(fields[0])
 }
 
 func sortedNamespaces(definition catalog.Definition) []catalog.Namespace {
@@ -4641,11 +4651,11 @@ func (s *preparedExecution) executePrepared(connection net.Conn, sequence byte, 
 	}
 	warnings := s.session.diagnosticCount()
 	if result == nil {
-		return writer.WriteOK(0, warnings)
+		return writer.WriteOK(0, 0, warnings)
 	}
 	result.warnings = warnings
 	if len(result.columns) == 0 {
-		return writer.WriteOK(result.affected, warnings)
+		return writer.WriteOK(result.affected, result.lastInsertID, warnings)
 	}
 	if err := writer.WriteResultSet(result, ResultModeBinary); err != nil {
 		if writer.PacketsWritten() == 0 {
@@ -4943,13 +4953,7 @@ func (s *preparedLifecycle) resetConnection() error {
 	if err := rollbackTransaction(s.session); err != nil {
 		return err
 	}
-	s.autocommitOff = false
-	s.isolation = isolationRepeatableRead
-	s.readOnly = false
-	s.nextIsolation = isolationRepeatableRead
-	s.nextReadOnly = false
 	s.database = s.initialDB
-	s.timeZone = s.initialTimeZone
 	s.resetSessionSettings()
 	s.closeAllPrepared()
 	s.prepared.longDataBytes = 0
