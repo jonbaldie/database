@@ -274,6 +274,60 @@ func TestIssue448MutationReplaceErrorPaths(t *testing.T) {
 	}
 }
 
+func TestIssue448MutationDirectErrorReturns(t *testing.T) {
+	executor := newSeededExecutor(t,
+		"CREATE TABLE ids (id INT PRIMARY KEY AUTO_INCREMENT, code VARCHAR(8), n INT)",
+		"CREATE TABLE uniq (id INT PRIMARY KEY AUTO_INCREMENT, code VARCHAR(8) UNIQUE, n INT)",
+	)
+	relations := relationExecutor{session: executor.session}
+	for _, tc := range []struct {
+		query string
+		want  string
+	}{
+		{"INSERT INTO ids (code) VALUES ('x') ON DUPLICATE KEY UPDATE", "malformed INSERT"},
+		{"INSERT INTO missing (id) VALUES (1)", "table does not exist"},
+		{"INSERT INTO ids (missing) VALUES (1)", "unknown or duplicate column"},
+		{"INSERT INTO ids (id, code) VALUES (1)", "column count does not match"},
+		{"INSERT INTO ids (id, code) VALUES ('bad', 'x')", "Incorrect integer value"},
+		{"INSERT INTO missing (code, n) VALUES ('x', 1) ON DUPLICATE KEY UPDATE n = 1", "table does not exist"},
+		{"INSERT INTO uniq (code, n) VALUES ('b', 'bad') ON DUPLICATE KEY UPDATE n = 1", "Incorrect integer value"},
+	} {
+		affected, id, err := insertRows(&relations, tc.query)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("insertRows %q err = %v, want %q", tc.query, err, tc.want)
+		}
+		if affected != 0 || id != 0 {
+			t.Fatalf("insertRows %q = (%d, %d), want 0,0 on error", tc.query, affected, id)
+		}
+	}
+	// Duplicate key fails in the catalog commit and reports no ID.
+	if _, _, err := insertRows(&relations, "INSERT INTO ids (id, code) VALUES (1, 'a')"); err != nil {
+		t.Fatal(err)
+	}
+	if affected, id, err := insertRows(&relations, "INSERT INTO ids (id, code) VALUES (1, 'b')"); err == nil || affected != 0 || id != 0 {
+		t.Fatalf("duplicate insertRows = (%d, %d, %v), want 0,0,Duplicate entry", affected, id, err)
+	} else if !strings.Contains(err.Error(), "Duplicate entry") {
+		t.Fatalf("duplicate err = %v, want Duplicate entry", err)
+	}
+	for _, tc := range []struct {
+		query string
+		want  string
+	}{
+		{"REPLACE INTO missing (id, code) VALUES (1, 'x')", "table does not exist"},
+		{"REPLACE INTO ids (missing) VALUES ('x')", "unknown or duplicate column"},
+		{"REPLACE INTO ids (code, n) VALUES ('x', 'bad')", "Incorrect integer value"},
+		{"REPLACE INTO ids (id, code) VALUES (1)", "column count does not match"},
+	} {
+		affected, id, err := replaceRows(&relations, tc.query)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("replaceRows %q err = %v, want %q", tc.query, err, tc.want)
+		}
+		if affected != 0 || id != 0 {
+			t.Fatalf("replaceRows %q = (%d, %d), want 0,0 on error", tc.query, affected, id)
+		}
+	}
+}
+
 func TestIssue448MutationUpsertFiltering(t *testing.T) {
 	executor := newSeededExecutor(t,
 		"CREATE TABLE ids (id INT PRIMARY KEY AUTO_INCREMENT, code VARCHAR(8) UNIQUE, n INT)",
