@@ -406,14 +406,10 @@ func writePacket(w io.Writer, sequence byte, payload []byte) error {
 
 func okPacket(affected ...uint64) []byte {
 	count := uint64(0)
-	lastInsertID := uint64(0)
 	if len(affected) > 0 {
 		count = affected[0]
 	}
-	if len(affected) > 1 {
-		lastInsertID = affected[1]
-	}
-	return okPacketWithWarnings(count, lastInsertID, 0)
+	return okPacketWithWarnings(count, 0, 0)
 }
 
 func okPacketWithWarnings(affected uint64, lastInsertID uint64, warnings uint16) []byte {

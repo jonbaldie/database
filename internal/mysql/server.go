@@ -2080,7 +2080,7 @@ func applyUpsertPlan(plan upsertPlan) ([][]string, uint64, autoIncrementState, e
 			return nil, 0, autoIncrementState{}, err
 		}
 		affected += changed
-		if changed == 1 && insertedGenerated == 0 && number < len(generated) {
+		if changed == 1 && insertedGenerated == 0 {
 			insertedGenerated = generated[number]
 		}
 	}
