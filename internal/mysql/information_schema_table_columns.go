@@ -51,7 +51,7 @@ func informationSchemaColumnPrivileges(s *session, definition catalog.Definition
 	if s != nil && s.username != "" {
 		var found bool
 		account, found = definition.Accounts[s.username]
-		unrestricted = !found
+		unrestricted = !found && s.unconfiguredAccountPermitted()
 	}
 	for _, grant := range []struct{ name, spelling string }{
 		{"DATA_READ", "select"}, {"DATA_WRITE", "insert,update"}, {"SCHEMA_MANAGEMENT", "references"},

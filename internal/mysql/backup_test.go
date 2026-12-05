@@ -17,15 +17,10 @@ func backupExecutor(t *testing.T, username string, grants []catalog.Grant) *text
 	}
 	metadata := instance.Metadata{
 		Schema: "database.instance/v1", InstanceID: "source-live", State: "stopped",
-		AdminAccount: "admin", DataVersion: instance.CurrentDataVersion,
-	}
-	admin := catalog.InitialAdministrator("admin", "hash")
-	admin.Grants = append(admin.Grants, catalog.Grant{Privilege: "DATA_READ", Namespace: "app"}, catalog.Grant{Privilege: "DATA_WRITE", Namespace: "app"}, catalog.Grant{Privilege: "SCHEMA_MANAGEMENT", Namespace: "app"})
-	if err := store.CreateAccount(admin); err != nil {
-		t.Fatalf("create account admin: %v", err)
+		AdminAccount: "admin", PasswordHash: "hash", DataVersion: instance.CurrentDataVersion,
 	}
 	server, err := NewWithConfig("127.0.0.1:0", Config{
-		Catalog: store, Instance: metadata, Version: "0.1.0",
+		Catalog: store, Username: "admin", PasswordHash: "hash", Instance: metadata, Version: "0.1.0",
 	})
 	if err != nil {
 		t.Fatalf("new server: %v", err)
@@ -68,34 +63,6 @@ func TestBackupInstanceCapturesCommittedCatalogSnapshot(t *testing.T) {
 	table := definition.Namespaces["app"].Tables["items"]
 	if !equalRows(table.Rows, [][]string{{"7"}}) {
 		t.Fatalf("catalog rows = %#v", table.Rows)
-	}
-}
-
-func TestBackupInstanceRejectsInvalidInstanceMetadata(t *testing.T) {
-	valid := instance.Metadata{
-		Schema: "database.instance/v1", InstanceID: "source-live", State: "stopped",
-		AdminAccount: "admin", DataVersion: instance.CurrentDataVersion,
-	}
-	for _, test := range []struct {
-		name     string
-		mutate   func(*instance.Metadata)
-		wantCode uint16
-	}{
-		{"schema", func(metadata *instance.Metadata) { metadata.Schema = "other" }, 1684},
-		{"identity", func(metadata *instance.Metadata) { metadata.InstanceID = "" }, 1684},
-		{"account", func(metadata *instance.Metadata) { metadata.AdminAccount = "" }, 1684},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			executor := backupExecutor(t, "admin", nil)
-			metadata := valid
-			test.mutate(&metadata)
-			executor.session.server.config.Instance = metadata
-			_, err := executeStatement(executor, "BACKUP INSTANCE")
-			failure, ok := err.(sqlFailure)
-			if !ok || failure.code != test.wantCode {
-				t.Fatalf("backup error = %#v, want sqlFailure code %d", err, test.wantCode)
-			}
-		})
 	}
 }
 

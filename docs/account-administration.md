@@ -88,13 +88,9 @@ Those are ordinary revocable grants, not ownership. Dropping a namespace
 removes every grant scoped to it; recreating its name creates a new grant
 boundary and never revives removed grants.
 
-Server initialization writes one enabled initial administrator into the
-catalog with `ACCOUNT_MANAGER`, `NAMESPACE_MANAGER`,
-`OPERATIONAL_OBSERVATION`, and `OPERATIONAL_CONTROL`. Its password credential
-is stored only in the catalog, never as a separate credential in
-`instance.json`, and no hidden superuser bypass exists. Once that account is
-later dropped, locked, or has its grants revoked, it stays dropped, locked,
-or revoked even after a server restart and after a backup and restore. An operation is rejected
+Server initialization creates one enabled initial administrator with
+`ACCOUNT_MANAGER`, `NAMESPACE_MANAGER`, `OPERATIONAL_OBSERVATION`, and
+`OPERATIONAL_CONTROL`, and no hidden superuser bypass. An operation is rejected
 if its committed result would leave no enabled account holding
 `ACCOUNT_MANAGER`. This protects against dropping or suspending the last
 manager and revoking its grant.

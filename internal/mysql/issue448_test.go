@@ -21,13 +21,8 @@ func openIssue448TestDB(t *testing.T) *sql.DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Rows().Close() })
-	admin := catalog.InitialAdministrator("admin", credential.PasswordHash("issue448-secret"))
-	admin.Grants = append(admin.Grants, catalog.Grant{Privilege: "DATA_READ", Namespace: "trial"}, catalog.Grant{Privilege: "DATA_WRITE", Namespace: "trial"}, catalog.Grant{Privilege: "SCHEMA_MANAGEMENT", Namespace: "trial"})
-	if err := store.CreateAccount(admin); err != nil {
-		t.Fatal(err)
-	}
 	server, err := NewWithConfig("127.0.0.1:0", Config{
-		Catalog: store,
+		Catalog: store, Username: "admin", PasswordHash: credential.PasswordHash("issue448-secret"),
 	})
 	if err != nil {
 		t.Fatal(err)

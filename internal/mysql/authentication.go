@@ -181,7 +181,10 @@ func (a authenticator) accountPasswordHash(name string) (string, bool) {
 		account, found := a.config.Catalog.Account(name)
 		return account.PasswordHash, found && !account.Locked
 	}
-	return "", false
+	if a.config.Username != "" && name != a.config.Username {
+		return "", false
+	}
+	return a.config.PasswordHash, a.config.PasswordHash != ""
 }
 
 func (e *authenticationExchange) fullPassword(nonce []byte) ([]byte, error) {
