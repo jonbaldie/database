@@ -509,11 +509,11 @@ func writeBackupFixture(t *testing.T, path, contents string) {
 
 func writeInstanceFixture(t *testing.T, directory string) {
 	t.Helper()
-	metadata := `{"schema":"database.instance/v1","instance_id":"source-instance","state":"stopped","admin_account":"admin","password_hash":"password-hash"}`
+	metadata := `{"schema":"database.instance/v1","instance_id":"source-instance","state":"stopped","admin_account":"admin"}`
 	if err := os.WriteFile(filepath.Join(directory, "instance.json"), []byte(metadata), 0o600); err != nil {
 		t.Fatalf("write instance metadata: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(directory, "catalog.json"), []byte(`{"namespaces":{},"accounts":{}}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(directory, "catalog.json"), []byte(`{"namespaces":{},"accounts":{"admin":{"name":"admin","password_hash":"password-hash","grants":[{"privilege":"ACCOUNT_MANAGER"},{"privilege":"NAMESPACE_MANAGER"},{"privilege":"OPERATIONAL_OBSERVATION"},{"privilege":"OPERATIONAL_CONTROL"}]}}}`), 0o600); err != nil {
 		t.Fatalf("write catalog: %v", err)
 	}
 }

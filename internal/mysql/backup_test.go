@@ -17,10 +17,15 @@ func backupExecutor(t *testing.T, username string, grants []catalog.Grant) *text
 	}
 	metadata := instance.Metadata{
 		Schema: "database.instance/v1", InstanceID: "source-live", State: "stopped",
-		AdminAccount: "admin", PasswordHash: "hash", DataVersion: instance.CurrentDataVersion,
+		AdminAccount: "admin", DataVersion: instance.CurrentDataVersion,
+	}
+	admin := catalog.InitialAdministrator("admin", "hash")
+	admin.Grants = append(admin.Grants, catalog.Grant{Privilege: "DATA_READ", Namespace: "app"}, catalog.Grant{Privilege: "DATA_WRITE", Namespace: "app"}, catalog.Grant{Privilege: "SCHEMA_MANAGEMENT", Namespace: "app"})
+	if err := store.CreateAccount(admin); err != nil {
+		t.Fatalf("create account admin: %v", err)
 	}
 	server, err := NewWithConfig("127.0.0.1:0", Config{
-		Catalog: store, Username: "admin", PasswordHash: "hash", Instance: metadata, Version: "0.1.0",
+		Catalog: store, Instance: metadata, Version: "0.1.0",
 	})
 	if err != nil {
 		t.Fatalf("new server: %v", err)

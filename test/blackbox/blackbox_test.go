@@ -143,13 +143,28 @@ func TestInitializeCreatesStoppedInspectableInstance(t *testing.T) {
 		InstanceID   string `json:"instance_id"`
 		State        string `json:"state"`
 		AdminAccount string `json:"admin_account"`
-		PasswordHash string `json:"password_hash"`
 	}
 	if err := json.Unmarshal(metadata, &instance); err != nil {
 		t.Fatalf("decode instance metadata %q: %v", metadata, err)
 	}
-	if instance.Schema != "database.instance/v1" || instance.InstanceID != output.InstanceID || instance.State != "stopped" || instance.AdminAccount != "admin" || instance.PasswordHash == "" {
+	if instance.Schema != "database.instance/v1" || instance.InstanceID != output.InstanceID || instance.State != "stopped" || instance.AdminAccount != "admin" || strings.Contains(string(metadata), "password_hash") {
 		t.Fatalf("instance metadata = %#v", instance)
+	}
+	catalogContents, err := os.ReadFile(filepath.Join(directory, "catalog.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var storedCatalog struct {
+		Accounts map[string]struct {
+			PasswordHash string `json:"password_hash"`
+		} `json:"accounts"`
+	}
+	if err := json.Unmarshal(catalogContents, &storedCatalog); err != nil {
+		t.Fatalf("decode catalog %q: %v", catalogContents, err)
+	}
+	adminAccount, found := storedCatalog.Accounts["admin"]
+	if !found || adminAccount.PasswordHash == "" || strings.Contains(string(catalogContents), strings.TrimSpace(password)) {
+		t.Fatalf("catalog initial account = %#v", storedCatalog.Accounts)
 	}
 
 	second := runner.Run(context.Background(), "init", directory, "--password-stdin", "--format=json")
