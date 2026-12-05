@@ -23,8 +23,13 @@ func BenchmarkMySQLIndexedRangePage(b *testing.B) {
 		b.Fatal(err)
 	}
 	b.Cleanup(func() { _ = store.Rows().Close() })
+	adminAccount := catalog.InitialAdministrator("admin", credential.PasswordHash("range-benchmark"))
+	adminAccount.Grants = append(adminAccount.Grants, catalog.Grant{Privilege: "DATA_READ", Namespace: "app"}, catalog.Grant{Privilege: "DATA_WRITE", Namespace: "app"}, catalog.Grant{Privilege: "SCHEMA_MANAGEMENT", Namespace: "app"})
+	if err := store.CreateAccount(adminAccount); err != nil {
+		b.Fatal(err)
+	}
 	server, err := NewWithConfig("127.0.0.1:0", Config{
-		Catalog: store, Username: "admin", PasswordHash: credential.PasswordHash("range-benchmark"),
+		Catalog: store,
 	})
 	if err != nil {
 		b.Fatal(err)
