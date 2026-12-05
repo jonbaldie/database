@@ -83,44 +83,18 @@ func ClearLegacyPasswordHash(directory string, metadata *Metadata) error {
 }
 
 func replaceInstanceMetadata(directory string, contents []byte) error {
-	file, err := os.CreateTemp(directory, ".instance-*.tmp")
+	temporary, err := os.CreateTemp(directory, ".instance-*.tmp")
 	if err != nil {
 		return fmt.Errorf("stage instance metadata: %w", err)
 	}
-	temporary := file.Name()
-	defer os.Remove(temporary)
-	if err := writeSyncedFile(file, contents); err != nil {
+	temporaryPath := temporary.Name()
+	defer os.Remove(temporaryPath)
+	_ = temporary.Close()
+	if err := writeDurable(temporaryPath, contents); err != nil {
 		return fmt.Errorf("write instance metadata: %w", err)
 	}
-	if err := os.Rename(temporary, filepath.Join(directory, "instance.json")); err != nil {
+	if err := os.Rename(temporaryPath, filepath.Join(directory, "instance.json")); err != nil {
 		return fmt.Errorf("install instance metadata: %w", err)
-	}
-	return syncInstanceDirectory(directory)
-}
-
-func writeSyncedFile(file *os.File, contents []byte) error {
-	if _, err := file.Write(contents); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		return err
-	}
-	return file.Close()
-}
-
-func syncInstanceDirectory(directory string) error {
-	file, err := os.Open(directory)
-	if err != nil {
-		return fmt.Errorf("open data directory: %w", err)
-	}
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		return fmt.Errorf("sync data directory: %w", err)
-	}
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("close data directory: %w", err)
 	}
 	return nil
 }

@@ -39,6 +39,12 @@ func TestInitializeCreatesInitialAdministratorInCatalog(t *testing.T) {
 	if strings.Contains(string(metadata), `"password_hash"`) {
 		t.Fatalf("instance metadata contains a second password verifier: %s", metadata)
 	}
+	if !strings.HasSuffix(string(metadata), "\n") {
+		t.Fatalf("instance metadata is missing its trailing newline: %q", metadata)
+	}
+	if got := store.Snapshot().Namespaces; got == nil || len(got) != 0 {
+		t.Fatalf("initial catalog namespaces = %#v, want an empty non-nil registry", got)
+	}
 }
 
 func TestLoadAndClearLegacyPasswordHash(t *testing.T) {
@@ -217,6 +223,112 @@ func TestInitializeRejectsCredentialsOutsideTheContract(t *testing.T) {
 		if _, err := os.Stat(directory); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("Initialize created the data directory after rejecting credentials: %v", err)
 		}
+	}
+}
+
+func TestLoadRejectsInvalidMetadata(t *testing.T) {
+	t.Run("missing file", func(t *testing.T) {
+		if _, err := Load(t.TempDir()); err == nil {
+			t.Fatal("Load accepted a missing instance.json")
+		}
+	})
+	for _, test := range []struct{ name, contents, want string }{
+		{"malformed", "not-json", "decode instance metadata"},
+		{"legacy type", `{"schema":"database.instance/v1","instance_id":"id","admin_account":"admin","password_hash":123}`, "decode instance metadata"},
+		{"schema", `{"schema":"other","instance_id":"id","admin_account":"admin"}`, "invalid instance metadata"},
+		{"identity", `{"schema":"database.instance/v1","admin_account":"admin"}`, "invalid instance metadata"},
+		{"account", `{"schema":"database.instance/v1","instance_id":"id"}`, "invalid instance metadata"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			directory := t.TempDir()
+			if err := os.WriteFile(filepath.Join(directory, "instance.json"), []byte(test.contents), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Load(directory)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("Load error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestNewRestoredMetadataValidatesSourceAndStampsProvenance(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		source Metadata
+	}{
+		{"schema", Metadata{Schema: "other", InstanceID: "source", AdminAccount: "admin"}},
+		{"identity", Metadata{Schema: "database.instance/v1", AdminAccount: "admin"}},
+		{"account", Metadata{Schema: "database.instance/v1", InstanceID: "source"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := NewRestoredMetadata(test.source); err == nil || !strings.Contains(err.Error(), "invalid source instance metadata") {
+				t.Fatalf("NewRestoredMetadata error = %v, want invalid source instance metadata", err)
+			}
+		})
+	}
+	source := Metadata{Schema: "database.instance/v1", InstanceID: "source", AdminAccount: "admin", DataVersion: "0.1.0"}
+	restored, err := NewRestoredMetadata(source)
+	if err != nil {
+		t.Fatalf("restore metadata: %v", err)
+	}
+	if restored.InstanceID == "" || restored.InstanceID == source.InstanceID || restored.SourceInstanceID != source.InstanceID {
+		t.Fatalf("restored identity = %#v, want fresh id with source provenance", restored)
+	}
+	if restored.DataVersion != "0.1.0" || restored.State != "stopped" || restored.Schema != "database.instance/v1" || restored.AdminAccount != "admin" {
+		t.Fatalf("restored metadata = %#v", restored)
+	}
+	undated, err := NewRestoredMetadata(Metadata{Schema: "database.instance/v1", InstanceID: "source", AdminAccount: "admin"})
+	if err != nil || undated.DataVersion != CurrentDataVersion {
+		t.Fatalf("undated restore = %#v, %v; want current data version", undated, err)
+	}
+}
+
+func TestClearLegacyPasswordHashNoopWithoutLegacy(t *testing.T) {
+	directory := t.TempDir()
+	contents := []byte(`{"schema":"database.instance/v1","instance_id":"legacy","state":"stopped","admin_account":"admin"}`)
+	if err := os.WriteFile(filepath.Join(directory, "instance.json"), contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := Load(directory)
+	if err != nil {
+		t.Fatalf("load metadata: %v", err)
+	}
+	if err := ClearLegacyPasswordHash(directory, &metadata); err != nil {
+		t.Fatalf("clear without a legacy hash: %v", err)
+	}
+	updated, err := os.ReadFile(filepath.Join(directory, "instance.json"))
+	if err != nil || string(updated) != string(contents) {
+		t.Fatalf("no-op clear changed instance.json: %q, %v", updated, err)
+	}
+}
+
+func TestClearLegacyPasswordHashFailsInMissingDirectory(t *testing.T) {
+	metadata := Metadata{Schema: "database.instance/v1", InstanceID: "legacy", AdminAccount: "admin", LegacyPasswordHash: "legacy-hash"}
+	err := ClearLegacyPasswordHash(filepath.Join(t.TempDir(), "missing"), &metadata)
+	if err == nil || !strings.Contains(err.Error(), "stage instance metadata") || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("clear error = %v, want stage failure wrapping ErrNotExist", err)
+	}
+	if metadata.LegacyPasswordHash != "legacy-hash" {
+		t.Fatalf("failed clear dropped the legacy credential: %#v", metadata)
+	}
+}
+
+func TestClearLegacyPasswordHashFailsWhenDestinationIsDirectory(t *testing.T) {
+	directory := t.TempDir()
+	if err := os.Mkdir(filepath.Join(directory, "instance.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	metadata := Metadata{Schema: "database.instance/v1", InstanceID: "legacy", AdminAccount: "admin", LegacyPasswordHash: "legacy-hash"}
+	if err := ClearLegacyPasswordHash(directory, &metadata); err == nil || !strings.Contains(err.Error(), "install instance metadata") {
+		t.Fatalf("clear error = %v, want install failure", err)
+	}
+	if metadata.LegacyPasswordHash != "legacy-hash" {
+		t.Fatalf("failed clear dropped the legacy credential: %#v", metadata)
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "instance.json" {
+		t.Fatalf("failed clear left temporary files: %#v, %v", entries, err)
 	}
 }
 

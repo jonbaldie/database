@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -38,5 +39,27 @@ func TestMigrateInitialAdministratorOnlyWhenCatalogIsEmpty(t *testing.T) {
 	}
 	if _, found := store.Account("admin"); found {
 		t.Fatal("migration restored a missing administrator beside an existing account")
+	}
+}
+
+func TestMigrateInitialAdministratorRejectsIncompleteInput(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open catalog: %v", err)
+	}
+	for _, test := range []struct{ name, administrator, hash string }{
+		{"empty administrator", "", "legacy-hash"},
+		{"empty hash", "admin", ""},
+		{"both empty", "", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			migrated, err := store.MigrateInitialAdministrator(test.administrator, test.hash)
+			if migrated || err == nil || !strings.Contains(err.Error(), "legacy initial administrator is incomplete") {
+				t.Fatalf("migrate(%q, %q) = %t, %v; want false + incomplete error", test.administrator, test.hash, migrated, err)
+			}
+		})
+	}
+	if accounts := store.Snapshot().Accounts; len(accounts) != 0 {
+		t.Fatalf("incomplete migration left accounts: %#v", accounts)
 	}
 }

@@ -71,6 +71,34 @@ func TestBackupInstanceCapturesCommittedCatalogSnapshot(t *testing.T) {
 	}
 }
 
+func TestBackupInstanceRejectsInvalidInstanceMetadata(t *testing.T) {
+	valid := instance.Metadata{
+		Schema: "database.instance/v1", InstanceID: "source-live", State: "stopped",
+		AdminAccount: "admin", DataVersion: instance.CurrentDataVersion,
+	}
+	for _, test := range []struct {
+		name     string
+		mutate   func(*instance.Metadata)
+		wantCode uint16
+	}{
+		{"schema", func(metadata *instance.Metadata) { metadata.Schema = "other" }, 1684},
+		{"identity", func(metadata *instance.Metadata) { metadata.InstanceID = "" }, 1684},
+		{"account", func(metadata *instance.Metadata) { metadata.AdminAccount = "" }, 1684},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			executor := backupExecutor(t, "admin", nil)
+			metadata := valid
+			test.mutate(&metadata)
+			executor.session.server.config.Instance = metadata
+			_, err := executeStatement(executor, "BACKUP INSTANCE")
+			failure, ok := err.(sqlFailure)
+			if !ok || failure.code != test.wantCode {
+				t.Fatalf("backup error = %#v, want sqlFailure code %d", err, test.wantCode)
+			}
+		})
+	}
+}
+
 func TestBackupInstanceRequiresOperationalControl(t *testing.T) {
 	executor := backupExecutor(t, "reader", []catalog.Grant{{Privilege: "OPERATIONAL_OBSERVATION"}})
 	_, err := executeStatement(executor, "BACKUP INSTANCE")

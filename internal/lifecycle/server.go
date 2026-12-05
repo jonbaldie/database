@@ -337,9 +337,6 @@ func prepareServerAccounts(directory string, metadata *instance.Metadata, store 
 			return fmt.Errorf("migrate initial administrator: %w", err)
 		}
 	}
-	if len(store.Snapshot().Accounts) == 0 {
-		return errors.New("catalog has no accounts")
-	}
 	if err := instance.ClearLegacyPasswordHash(directory, metadata); err != nil {
 		return fmt.Errorf("remove legacy administrator credential: %w", err)
 	}

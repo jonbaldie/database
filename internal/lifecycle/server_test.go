@@ -77,6 +77,34 @@ func TestListenersConflictOnlyForTheSameFixedAddress(t *testing.T) {
 	}
 }
 
+func TestOpenServerDataRejectsEmptyCatalogWithoutLegacy(t *testing.T) {
+	directory := initializedDirectory(t)
+	if err := os.WriteFile(filepath.Join(directory, "catalog.json"), []byte(`{"namespaces":{},"accounts":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := openServerData(directory); err == nil || !strings.Contains(err.Error(), "catalog has no accounts and no legacy administrator credential") {
+		t.Fatalf("openServerData error = %v, want empty-catalog refusal", err)
+	}
+}
+
+func TestPrepareServerAccountsWrapsMigrationAndClearFailures(t *testing.T) {
+	store, err := catalog.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open catalog: %v", err)
+	}
+	metadata := instance.Metadata{AdminAccount: "", LegacyPasswordHash: "legacy-hash"}
+	if err := prepareServerAccounts(t.TempDir(), &metadata, store); err == nil || !strings.Contains(err.Error(), "migrate initial administrator: legacy initial administrator is incomplete") {
+		t.Fatalf("incomplete migration error = %v", err)
+	}
+	metadata = instance.Metadata{AdminAccount: "admin", LegacyPasswordHash: "legacy-hash"}
+	if err := prepareServerAccounts(filepath.Join(t.TempDir(), "missing"), &metadata, store); err == nil || !strings.Contains(err.Error(), "remove legacy administrator credential") {
+		t.Fatalf("clear failure error = %v", err)
+	}
+	if metadata.LegacyPasswordHash != "legacy-hash" {
+		t.Fatalf("failed clear dropped the legacy credential: %#v", metadata)
+	}
+}
+
 func TestOpenServerDataMigratesLegacyAdministratorIntoEmptyCatalog(t *testing.T) {
 	directory := initializedDirectory(t)
 	if err := os.WriteFile(filepath.Join(directory, "catalog.json"), []byte(`{"namespaces":{},"accounts":{}}`), 0o600); err != nil {

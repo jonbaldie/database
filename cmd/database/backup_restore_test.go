@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jonbaldie/database/internal/catalog"
 	"github.com/jonbaldie/database/internal/instance"
 )
 
@@ -339,6 +340,120 @@ func TestBackupWorkflowReportsDistinctTerminalOperationIdentities(t *testing.T) 
 	inspectSecond := assertOperatorSuccess(t, []string{"backup", "inspect", "--backup", archive}, "backup inspect")
 	if inspectFirst["operation_id"] == inspectSecond["operation_id"] {
 		t.Fatalf("workflow confirmations reused operation identity %q", inspectFirst["operation_id"])
+	}
+}
+
+func TestRestoreMigratesLegacyEmptyCatalogAndRejectsWithoutCredential(t *testing.T) {
+	legacySource := func(t *testing.T, withHash bool) (string, string) {
+		source := t.TempDir()
+		metadata := `{"schema":"database.instance/v1","instance_id":"source-instance","state":"stopped","admin_account":"admin"`
+		if withHash {
+			metadata += `,"password_hash":"legacy-hash"`
+		}
+		metadata += `}`
+		writeBackupFixture(t, filepath.Join(source, "instance.json"), metadata)
+		writeBackupFixture(t, filepath.Join(source, "catalog.json"), `{"namespaces":{}}`)
+		archive := filepath.Join(t.TempDir(), "legacy.tar")
+		if err := createBackup(source, archive); err != nil {
+			t.Fatalf("create legacy fixture backup: %v", err)
+		}
+		return archive, archive
+	}
+	archive, _ := legacySource(t, true)
+	destination := filepath.Join(t.TempDir(), "restored")
+	assertOperatorSuccess(t, []string{"restore", "--backup", archive, "--data-directory", destination}, "restore")
+	store, err := catalog.Open(destination)
+	if err != nil {
+		t.Fatalf("open restored catalog: %v", err)
+	}
+	admin, found := store.Account("admin")
+	if !found || admin.PasswordHash != "legacy-hash" {
+		t.Fatalf("restored administrator = %#v, found=%t; want migrated legacy credential", admin, found)
+	}
+	storedMetadata, err := os.ReadFile(filepath.Join(destination, "instance.json"))
+	if err != nil || bytes.Contains(storedMetadata, []byte("password_hash")) {
+		t.Fatalf("restored metadata retains legacy credential: %q, %v", storedMetadata, err)
+	}
+
+	broken, _ := legacySource(t, false)
+	blocked := filepath.Join(t.TempDir(), "blocked")
+	assertOperatorFailure(t, []string{"restore", "--backup", broken, "--data-directory", blocked}, "restore", "operation_failed", 1)
+	if _, err := os.Stat(blocked); !os.IsNotExist(err) {
+		t.Fatalf("failed restore created target: %v", err)
+	}
+}
+
+func TestValidateBackupFilesAndMetadataBoundaries(t *testing.T) {
+	writeInstance := func(t *testing.T, contents string) map[string]storedBackupFile {
+		directory := t.TempDir()
+		writeBackupFixture(t, filepath.Join(directory, "instance.json"), contents)
+		writeBackupFixture(t, filepath.Join(directory, "catalog.json"), `{"namespaces":{}}`)
+		return map[string]storedBackupFile{
+			"instance.json": {path: filepath.Join(directory, "instance.json")},
+			"catalog.json":  {path: filepath.Join(directory, "catalog.json")},
+		}
+	}
+	valid := `{"schema":"database.instance/v1","instance_id":"source","state":"stopped","admin_account":"admin"}`
+	if err := validateDurableBackupFiles("source", "", writeInstance(t, valid)); err != nil {
+		t.Fatalf("valid backup files: %v", err)
+	}
+	for _, test := range []struct{ name, contents, sourceID string }{
+		{"schema", `{"schema":"other","instance_id":"source","admin_account":"admin"}`, "source"},
+		{"identity", `{"schema":"database.instance/v1","instance_id":"other","admin_account":"admin"}`, "source"},
+		{"account", `{"schema":"database.instance/v1","instance_id":"source"}`, "source"},
+		{"missing", "", "source"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			files := writeInstance(t, test.contents)
+			if test.name == "missing" {
+				if err := os.Remove(files["instance.json"].path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := validateDurableBackupFiles(test.sourceID, "", files); err == nil {
+				t.Fatalf("validateDurableBackupFiles accepted %s", test.name)
+			}
+		})
+	}
+	current := instance.Metadata{InstanceID: "source", AdminAccount: "admin"}
+	backup := instance.Metadata{InstanceID: "source", AdminAccount: "admin"}
+	if err := validateBackupMetadata(backup, current, true); err != nil {
+		t.Fatalf("matching backup metadata: %v", err)
+	}
+	for _, test := range []struct {
+		name   string
+		backup instance.Metadata
+	}{
+		{"identity", instance.Metadata{InstanceID: "other", AdminAccount: "admin"}},
+		{"account", instance.Metadata{InstanceID: "source", AdminAccount: "other"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := validateBackupMetadata(test.backup, current, true); err == nil {
+				t.Fatalf("validateBackupMetadata accepted different %s", test.name)
+			}
+		})
+	}
+}
+
+func TestPopulateAndValidateRestoreBranches(t *testing.T) {
+	staging := t.TempDir()
+	catalogPath := filepath.Join(t.TempDir(), "catalog.json")
+	writeBackupFixture(t, catalogPath, `{"namespaces":{}}`)
+	files := map[string]storedBackupFile{"catalog.json": {path: catalogPath}, "instance.json": {}}
+	valid := []byte(`{"schema":"database.instance/v1","instance_id":"source","state":"stopped","admin_account":"admin"}`)
+	if err := populateAndValidateRestore(staging, files, []byte("{}"), ""); err == nil || !bytes.Contains([]byte(err.Error()), []byte("restored instance validation failed")) {
+		t.Fatalf("invalid metadata error = %v", err)
+	}
+	writeBackupFixture(t, catalogPath, `{"namespaces":`)
+	if err := populateAndValidateRestore(t.TempDir(), files, valid, ""); err == nil || !bytes.Contains([]byte(err.Error()), []byte("restored catalog validation failed")) {
+		t.Fatalf("invalid catalog error = %v", err)
+	}
+	writeBackupFixture(t, catalogPath, `{"namespaces":{}}`)
+	if err := populateAndValidateRestore(t.TempDir(), files, valid, ""); err == nil || !bytes.Contains([]byte(err.Error()), []byte("restored catalog has no accounts or legacy administrator credential")) {
+		t.Fatalf("empty catalog without credential error = %v", err)
+	}
+	if err := populateAndValidateRestore(t.TempDir(), files, valid, "legacy-hash"); err != nil {
+		t.Fatalf("legacy migration: %v", err)
 	}
 }
 
