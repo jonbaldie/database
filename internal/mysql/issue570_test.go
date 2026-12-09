@@ -26,6 +26,46 @@ func TestUnrenderTimestampResultConvertsOnlyTimestampCells(t *testing.T) {
 	if nullResult.rows[0][0] != "2024-01-01 12:00:00" {
 		t.Fatalf("null cell changed: %q", nullResult.rows[0][0])
 	}
+	multi := &queryResult{
+		columns:  []string{"a", "b"},
+		rows:     [][]string{{"2024-01-01 12:00:00", "2024-06-01 12:00:00"}, {"2024-02-01 12:00:00", "not-a-date"}},
+		nulls:    [][]bool{{false, false}, {false, false}},
+		metadata: []columnMetadata{{typ: mysqlTypeTimestamp}, {typ: mysqlTypeTimestamp}},
+	}
+	unrenderTimestampResult(multi, 120)
+	wantMulti := [][]string{{"2024-01-01 10:00:00", "2024-06-01 10:00:00"}, {"2024-02-01 10:00:00", "not-a-date"}}
+	if !equalRows(multi.rows, wantMulti) {
+		t.Fatalf("multi rows = %#v, want %#v", multi.rows, wantMulti)
+	}
+}
+
+func TestTimeZoneOffsetHelpers(t *testing.T) {
+	if got := executorTimeZoneOffset(nil); got != 0 {
+		t.Fatalf("nil executor offset = %d, want 0", got)
+	}
+	if got := executorTimeZoneOffset(&relationExecutor{}); got != 0 {
+		t.Fatalf("sessionless executor offset = %d, want 0", got)
+	}
+	if got := executorTimeZoneOffset(&relationExecutor{session: &session{timeZone: "+02:00"}}); got != 120 {
+		t.Fatalf("executor offset = %d, want 120", got)
+	}
+	if got := executorTimeZoneOffset(&relationExecutor{session: &session{timeZone: "bogus"}}); got != 0 {
+		t.Fatalf("bogus executor offset = %d, want 0", got)
+	}
+	if got := contextTimeZoneOffset(nil); got != 0 {
+		t.Fatalf("nil context offset = %d, want 0", got)
+	}
+	if got := contextTimeZoneOffset(&composedQueryContext{}); got != 0 {
+		t.Fatalf("executorless context offset = %d, want 0", got)
+	}
+	ctx := &composedQueryContext{executor: &relationExecutor{session: &session{timeZone: "-05:00"}}}
+	if got := contextTimeZoneOffset(ctx); got != -300 {
+		t.Fatalf("context offset = %d, want -300", got)
+	}
+	ctx.executor.session.timeZone = "bogus"
+	if got := contextTimeZoneOffset(ctx); got != 0 {
+		t.Fatalf("bogus context offset = %d, want 0", got)
+	}
 }
 
 func TestTimestampRenderingThroughAggregatesAndSubqueries(t *testing.T) {
