@@ -1,6 +1,7 @@
 package mysql
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 )
@@ -315,11 +316,11 @@ func compileRelationOperandContext(text string, columns []relationColumn, sessio
 		value, err := relationColumnValue(scope.columns, column, scope.row)
 		return relationOperand{raw: text, value: value, bound: true}, err
 	}
+	if _, ambiguous := err.(ambiguousPredicateColumn); ambiguous {
+		return relationOperand{}, err
+	}
 	local.row = sampleRelationRow(columns)
 	if _, expressionErr := evaluatePredicateExpression(text, &local, session); expressionErr != nil {
-		if _, ambiguous := err.(ambiguousPredicateColumn); ambiguous && expressionErr == unsupportedExpression() {
-			return relationOperand{}, err
-		}
 		return relationOperand{}, expressionErr
 	}
 	return relationOperand{computed: true, raw: text, columns: columns, outer: outer, session: session}, nil
@@ -432,7 +433,8 @@ func (name ambiguousPredicateColumn) Error() string {
 }
 
 func predicateAmbiguityInClause(err error, clause string) error {
-	if name, ok := err.(ambiguousPredicateColumn); ok {
+	var name ambiguousPredicateColumn
+	if errors.As(err, &name) {
 		return errAmbiguousColumn(string(name), clause)
 	}
 	return err

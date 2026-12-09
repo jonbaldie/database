@@ -29,6 +29,17 @@ func TestWireAmbiguousWhereColumn(t *testing.T) {
 	if mysqlErr.Number != 1052 || string(mysqlErr.SQLState[:]) != "23000" || mysqlErr.Message != "Column 'id' in where clause is ambiguous" {
 		t.Fatalf("wire where err = %d %s %q", mysqlErr.Number, mysqlErr.SQLState, mysqlErr.Message)
 	}
+	rows, err = db.Query("SELECT * FROM a, b WHERE id + 1 = 2")
+	if rows != nil {
+		defer rows.Close()
+		for rows.Next() {
+		}
+		err = rows.Err()
+	}
+	mysqlErr = wireError(t, err)
+	if mysqlErr.Number != 1052 || string(mysqlErr.SQLState[:]) != "23000" || mysqlErr.Message != "Column 'id' in where clause is ambiguous" {
+		t.Fatalf("wire computed where err = %d %s %q", mysqlErr.Number, mysqlErr.SQLState, mysqlErr.Message)
+	}
 }
 
 func TestWireAmbiguousOnColumn(t *testing.T) {
