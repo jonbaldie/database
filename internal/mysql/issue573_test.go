@@ -182,3 +182,41 @@ func TestMixedNumericJoinMatchesEqualValues(t *testing.T) {
 		t.Fatalf("join rows = %#v, want [[1]]", result.rows)
 	}
 }
+
+func TestMixedNumericOrderingAndSetOperationsAgree(t *testing.T) {
+	executor := ddlExecutorForTest(t)
+	for _, statement := range []string{
+		"CREATE TABLE mo (id INT PRIMARY KEY, i INT, d DECIMAL(5,2))",
+		"INSERT INTO mo VALUES (1, 10, NULL), (2, NULL, 2.00), (3, 1, NULL), (4, NULL, 1.00)",
+	} {
+		if _, err := executeStatement(executor, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	result, err := executeStatement(executor, "SELECT COALESCE(i, d) FROM mo ORDER BY 1")
+	if err != nil {
+		t.Fatalf("order by: %v", err)
+	}
+	wantOrder := [][]string{{"1"}, {"1.00"}, {"2.00"}, {"10"}}
+	if !equalRows(result.rows, wantOrder) {
+		t.Fatalf("order rows = %#v, want %#v", result.rows, wantOrder)
+	}
+	result, err = executeStatement(executor, "SELECT COALESCE(i, d) FROM mo UNION SELECT COALESCE(i, d) FROM mo")
+	if err != nil {
+		t.Fatalf("union: %v", err)
+	}
+	if len(result.rows) != 3 {
+		t.Fatalf("union rows = %#v, want 3 distinct numeric values", result.rows)
+	}
+	result, err = executeStatement(executor, "SELECT id, ROW_NUMBER() OVER (ORDER BY COALESCE(i, d)) FROM mo")
+	if err != nil {
+		t.Fatalf("window: %v", err)
+	}
+	rankByID := map[string]string{}
+	for _, row := range result.rows {
+		rankByID[row[0]] = row[1]
+	}
+	if rankByID["1"] != "4" || rankByID["2"] != "3" {
+		t.Fatalf("window ranks = %#v, want id1 rank 4 and id2 rank 3", rankByID)
+	}
+}
