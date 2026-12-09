@@ -64,10 +64,32 @@ while :; do sleep 0.05; done`)
 }
 
 func TestStartInstanceRejectsAnyStateBeforeReady(t *testing.T) {
-	runner := fakeServe(t, `echo '{"state":"failed"}'; echo 'serve failed' >&2; sleep 1`)
+	runner := fakeServe(t, `echo 'serve failed' >&2; echo '{"state":"failed"}'; sleep 1`)
 	_, err := StartInstance(context.Background(), runner, InstanceOptions{DataDirectory: "/unused"})
 	if err == nil || !strings.Contains(err.Error(), "unexpected event before ready") || !strings.Contains(err.Error(), "serve failed") {
 		t.Fatalf("error = %v, want the unexpected state and the process output", err)
+	}
+}
+
+func TestProcessWaitDrainsUnconsumedStdoutLines(t *testing.T) {
+	runner := fakeServe(t, `i=0; while [ $i -lt 40 ]; do echo "line$i"; i=$((i + 1)); done`)
+	process, err := runner.Start(context.Background(), "serve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan Result, 1)
+	go func() { done <- process.Wait() }()
+	var result Result
+	select {
+	case result = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Wait did not return after the process wrote 40 lines")
+	}
+	if result.Err != nil || !strings.Contains(result.Stdout, "line39\n") {
+		t.Fatalf("wait = %#v, want all 40 lines", result)
+	}
+	if again := process.Wait(); !strings.Contains(again.Stdout, "line39\n") {
+		t.Fatalf("second wait = %#v, want the captured output", again)
 	}
 }
 
