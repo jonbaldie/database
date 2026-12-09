@@ -171,6 +171,48 @@ func applyComparison(operator string, order int) bool {
 	}
 }
 
+// numericEqualityKey spells an exact numeric value so equal INT, UNSIGNED
+// and DECIMAL values share one key: 1, 1.0 and 1.00 all become "1".
+func numericEqualityKey(value exprValue) (string, bool) {
+	switch value.kind {
+	case valueInt:
+		return strconv.FormatInt(value.i, 10), true
+	case valueUint:
+		return strconv.FormatUint(value.u, 10), true
+	case valueDecimal:
+		return canonicalDecimalText(value.dec.renderDecimal()), true
+	}
+	return "", false
+}
+
+func numericTextEqualityKey(kind valueKind, text string) (string, bool) {
+	switch kind {
+	case valueInt, valueUint, valueDecimal:
+		return canonicalDecimalText(text), true
+	}
+	return "", false
+}
+
+func canonicalDecimalText(text string) string {
+	negative := strings.HasPrefix(text, "-")
+	text = strings.TrimPrefix(text, "-")
+	text = strings.TrimPrefix(text, "+")
+	whole, fraction, hasFraction := strings.Cut(text, ".")
+	whole = strings.TrimLeft(whole, "0")
+	if whole == "" {
+		whole = "0"
+	}
+	fraction = strings.TrimRight(fraction, "0")
+	result := whole
+	if hasFraction && fraction != "" {
+		result += "." + fraction
+	}
+	if negative && result != "0" {
+		return "-" + result
+	}
+	return result
+}
+
 // compareOperands returns the sign of a minus b within a common domain. Binary
 // strings and strings with a utf8mb4_bin side compare byte by byte; other
 // strings compare through the default collation key. A string against a number requires an explicit cast; otherwise

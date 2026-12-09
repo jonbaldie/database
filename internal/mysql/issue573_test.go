@@ -2,6 +2,50 @@ package mysql
 
 import "testing"
 
+func TestNumericEqualityKeyCanonicalForms(t *testing.T) {
+	cases := []struct {
+		value exprValue
+		want  string
+	}{
+		{intValue(1), "1"},
+		{exprValue{kind: valueUint, u: 1}, "1"},
+		{decimalValueOf(mustDecimalForTest("1.00")), "1"},
+		{decimalValueOf(mustDecimalForTest("-0.00")), "0"},
+		{decimalValueOf(mustDecimalForTest("-2.50")), "-2.5"},
+		{decimalValueOf(mustDecimalForTest("0.500")), "0.5"},
+		{intValue(-7), "-7"},
+	}
+	for _, tc := range cases {
+		got, ok := numericEqualityKey(tc.value)
+		if !ok || got != tc.want {
+			t.Fatalf("numericEqualityKey(%s) = %q, %t; want %q", tc.value.render(), got, ok, tc.want)
+		}
+	}
+	if _, ok := numericEqualityKey(exprValue{kind: valueString, s: "1"}); ok {
+		t.Fatal("string value took the numeric key path")
+	}
+	if got := canonicalDecimalText("001.2300"); got != "1.23" {
+		t.Fatalf("canonicalDecimalText = %q, want 1.23", got)
+	}
+	if got := canonicalDecimalText("+004"); got != "4" {
+		t.Fatalf("canonicalDecimalText plus = %q, want 4", got)
+	}
+	if got, ok := numericTextEqualityKey(valueDecimal, "2.500"); !ok || got != "2.5" {
+		t.Fatalf("numericTextEqualityKey = %q, %t; want 2.5", got, ok)
+	}
+	if _, ok := numericTextEqualityKey(valueString, "2.5"); ok {
+		t.Fatal("string kind took the numeric text key path")
+	}
+}
+
+func mustDecimalForTest(text string) decimalValue {
+	value, ok := parseDecimalText(text)
+	if !ok {
+		panic(text)
+	}
+	return value
+}
+
 func TestGroupingAndDistinctAgreeWithEqualityOnMixedNumerics(t *testing.T) {
 	executor := ddlExecutorForTest(t)
 	for _, query := range []string{

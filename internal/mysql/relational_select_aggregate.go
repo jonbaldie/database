@@ -2194,6 +2194,12 @@ func writeRelationalValueKey(builder *strings.Builder, expression string, value 
 		builder.WriteString("N;")
 		return
 	}
+	if numericKey, ok := numericEqualityKey(value); ok {
+		builder.WriteString("num:")
+		builder.WriteString(numericKey)
+		builder.WriteByte(';')
+		return
+	}
 	key := value.render()
 	if value.kind == valueString && !value.binary {
 		key = relationalStringKey(expression, key, columns)
