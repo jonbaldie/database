@@ -495,7 +495,7 @@ func parseRelationalOrderItem(item string, projections []relationalProjection, c
 		order.computed = true
 		return order, nil
 	}
-	return relationalOrder{}, sqlFailure{1054, "42S22", "Unknown column '" + expression + "' in 'order clause'"}
+	return relationalOrder{}, errUnknownColumn(expression, "order clause")
 }
 
 // evaluateOrderExpression validates an ORDER BY expression whose identifiers
@@ -529,7 +529,7 @@ func relationalOrderOrdinal(expression string, order relationalOrder, projection
 		return order, false, nil
 	}
 	if ordinal == 0 || ordinal > len(projections) {
-		return relationalOrder{}, true, sqlFailure{1054, "42S22", "Unknown column '" + expression + "' in 'order clause'"}
+		return relationalOrder{}, true, errUnknownColumn(expression, "order clause")
 	}
 	if ordinal < 0 {
 		// A negative literal is a constant expression, not an ordinal.

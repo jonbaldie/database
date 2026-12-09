@@ -85,7 +85,7 @@ func (p *relationalSelectPlan) compileAggregation(group, having, windows string)
 	if err := p.validateAggregateProjection(); err != nil {
 		return err
 	}
-	return p.validateGroupedExpression(p.aggregation.having)
+	return unknownColumnInClause(p.validateGroupedExpression(p.aggregation.having), "having clause")
 }
 
 func (p *relationalSelectPlan) resolveProjectionWindows(projection *relationalProjection) error {
@@ -123,7 +123,7 @@ func parseRelationalGroups(text string, columns []relationColumn, projections []
 			return nil, err
 		}
 		if _, err := evaluateRelationExpressionContext(expression, columns, sampleRelationRow(columns), outer, nil); err != nil {
-			return nil, sqlFailure{1054, "42S22", "Unknown column '" + source + "' in 'group statement'"}
+			return nil, errUnknownColumn(source, "group statement")
 		}
 		groups = append(groups, relationalGroup{expression: expression, source: source})
 	}
@@ -133,7 +133,7 @@ func parseRelationalGroups(text string, columns []relationColumn, projections []
 func resolveRelationalGroupExpression(expression string, columns []relationColumn, projections []relationalProjection) (string, error) {
 	if ordinal, err := strconv.Atoi(expression); err == nil && ordinal > 0 {
 		if ordinal > len(projections) {
-			return "", sqlFailure{1054, "42S22", "Unknown column '" + expression + "' in 'group statement'"}
+			return "", errUnknownColumn(expression, "group statement")
 		}
 		return groupProjectionExpression(projections[ordinal-1])
 	}
@@ -490,7 +490,7 @@ func (p *relationalSelectPlan) validateGroupedOrders(orders []relationalOrder) e
 			continue
 		}
 		if err := p.validateGroupedExpression(order.expression); err != nil {
-			return err
+			return unknownColumnInClause(err, "order clause")
 		}
 	}
 	return nil
@@ -515,10 +515,14 @@ func (p *relationalSelectPlan) validateGroupedExpression(expression string) erro
 }
 
 func (p *relationalSelectPlan) groupedIdentifierValue(name string, determined map[string]bool) (exprValue, error) {
+	value, err := evaluateRelationExpressionContext(name, p.source.columns, sampleRelationRow(p.source.columns), p.outer, p.session)
+	if err != nil {
+		return exprValue{}, err
+	}
 	if !p.groupedIdentifierAllowed(name, determined) {
 		return exprValue{}, sqlFailure{1055, "42000", "Expression is not in GROUP BY clause and contains nonaggregated column"}
 	}
-	return evaluateRelationExpressionContext(name, p.source.columns, sampleRelationRow(p.source.columns), p.outer, p.session)
+	return value, nil
 }
 
 func (p *relationalSelectPlan) groupedIdentifierAllowed(name string, determined map[string]bool) bool {

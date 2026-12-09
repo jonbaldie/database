@@ -102,3 +102,97 @@ func TestUnknownColumnConstructorAndUsingClause(t *testing.T) {
 		t.Fatalf("ambiguous err = %v, want 1052", err)
 	}
 }
+
+func TestUnknownColumnClauseCoverageRemainder(t *testing.T) {
+	cases := []struct{ sql, want string }{
+		{"SELECT label FROM items GROUP BY nosuch", "Unknown column 'nosuch' in 'group statement'"},
+		{"SELECT label, COUNT(*) FROM items GROUP BY label HAVING nosuch > 1", "Unknown column 'nosuch' in 'having clause'"},
+		{"SELECT label FROM items ORDER BY nosuch", "Unknown column 'nosuch' in 'order clause'"},
+		{"INSERT INTO items (nosuch) VALUES (1)", "Unknown column 'nosuch' in 'field list'"},
+		{"UPDATE items SET nosuch = 1 WHERE id = 7", "Unknown column 'nosuch' in 'field list'"},
+		{"INSERT INTO items (id, label) VALUES (7, 'x') ON DUPLICATE KEY UPDATE label = VALUES(nosuch)", "Unknown column 'nosuch' in 'field list'"},
+	}
+	for _, tc := range cases {
+		executor := newPointLookupTestExecutor(t)
+		_, err := executeStatement(executor, tc.sql)
+		if !isFailureCode(err, 1054) {
+			t.Fatalf("%s: err = %v, want 1054", tc.sql, err)
+		}
+		if got := err.Error(); got != tc.want {
+			t.Fatalf("%s: err = %q, want %q", tc.sql, got, tc.want)
+		}
+	}
+}
+
+func TestUnknownColumnLegacySeams(t *testing.T) {
+	indexes := map[string]int{catalog.Key("id"): 0}
+	if _, err := parseUpsertAssignments("nosuch = 1", indexes); errString(err) != "Unknown column 'nosuch' in 'field list'" {
+		t.Fatalf("upsert assignment err = %v", err)
+	}
+	if _, _, err := upsertValuesReference("VALUES(nosuch)", indexes); errString(err) != "Unknown column 'nosuch' in 'field list'" {
+		t.Fatalf("values ref err = %v", err)
+	}
+	table := catalog.Table{Columns: []string{"id"}}
+	if _, err := rowMatcherAtOffset("nosuch = 1", table, indexes, 0); errString(err) != "Unknown column 'nosuch' in 'where clause'" {
+		t.Fatalf("row matcher err = %v", err)
+	}
+	if _, _, err := projectedColumns(table, "nosuch", indexes); errString(err) != "Unknown column 'nosuch' in 'field list'" {
+		t.Fatalf("projected columns err = %v", err)
+	}
+	view := informationSchemaView{columns: []informationSchemaColumn{{name: "x"}}}
+	if _, err := informationSchemaColumnIndex(view, "nosuch"); errString(err) != "Unknown column 'nosuch' in 'field list'" {
+		t.Fatalf("information schema err = %v", err)
+	}
+	if _, err := setOrderColumn("nosuch", []string{"a"}); errString(err) != "Unknown column 'nosuch' in 'order clause'" {
+		t.Fatalf("order column err = %v", err)
+	}
+	if _, err := setOrderColumn("9", []string{"a"}); errString(err) != "Unknown column '9' in 'order clause'" {
+		t.Fatalf("order ordinal err = %v", err)
+	}
+}
+
+func TestGroupedHavingOnDeterminedColumnReturnsRows(t *testing.T) {
+	executor := newPointLookupTestExecutor(t)
+	result, err := executeStatement(executor, "SELECT label FROM items GROUP BY label HAVING label = 'grace'")
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if len(result.rows) != 1 || result.rows[0][0] != "grace" {
+		t.Fatalf("rows = %v, want [[grace]]", result.rows)
+	}
+}
+
+func TestUnknownColumnErrorIndexesAreZero(t *testing.T) {
+	if index, err := setOrderColumn("nosuch", []string{"a"}); index != 0 || err == nil {
+		t.Fatalf("order column index = %d err = %v", index, err)
+	}
+	if index, err := setOrderColumn("9", []string{"a"}); index != 0 || err == nil {
+		t.Fatalf("order ordinal index = %d err = %v", index, err)
+	}
+	indexes := map[string]int{catalog.Key("id"): 0}
+	if index, ok, err := upsertValuesReference("VALUES(nosuch)", indexes); index != 0 || ok || err == nil {
+		t.Fatalf("values ref index = %d ok = %v err = %v", index, ok, err)
+	}
+	view := informationSchemaView{columns: []informationSchemaColumn{{name: "x"}}}
+	if index, err := informationSchemaColumnIndex(view, "nosuch"); index != 0 || err == nil {
+		t.Fatalf("information schema index = %d err = %v", index, err)
+	}
+	projections := []relationalProjection{{}}
+	_, ordinal, err := relationalOrderOrdinal("9", relationalOrder{}, projections)
+	if !ordinal || errString(err) != "Unknown column '9' in 'order clause'" {
+		t.Fatalf("order ordinal ok = %v err = %v", ordinal, err)
+	}
+}
+
+func TestGroupedIdentifierValueReturnsResolvedValue(t *testing.T) {
+	columns := []relationColumn{{table: "items", name: "label", typeName: "VARCHAR"}}
+	plan := &relationalSelectPlan{source: relationalSource{columns: columns}}
+	determined := map[string]bool{relationTableInstanceKey(columns[0]): true}
+	value, err := plan.groupedIdentifierValue("label", determined)
+	if err != nil {
+		t.Fatalf("grouped identifier: %v", err)
+	}
+	if value.kind != valueString {
+		t.Fatalf("grouped identifier kind = %v, want string", value.kind)
+	}
+}

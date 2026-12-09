@@ -193,7 +193,7 @@ func TestIssue448MutationInsertErrorPaths(t *testing.T) {
 	}{
 		{"INSERT INTO ids (code) VALUES ('x') ON DUPLICATE KEY UPDATE", "malformed INSERT"},
 		{"INSERT INTO missing (id) VALUES (1)", "table does not exist"},
-		{"INSERT INTO ids (missing) VALUES (1)", "unknown or duplicate column"},
+		{"INSERT INTO ids (missing) VALUES (1)", "Unknown column 'missing'"},
 		{"INSERT INTO ids (id, code) VALUES (1)", "column count does not match"},
 		{"INSERT INTO ids (id, code) VALUES ('bad', 'x')", "Incorrect integer value"},
 	} {
@@ -257,7 +257,7 @@ func TestIssue448MutationReplaceErrorPaths(t *testing.T) {
 		want  string
 	}{
 		{"REPLACE INTO missing (id, code) VALUES (1, 'x')", "table does not exist"},
-		{"REPLACE INTO ids (missing) VALUES ('x')", "unknown or duplicate column"},
+		{"REPLACE INTO ids (missing) VALUES ('x')", "Unknown column 'missing'"},
 		{"REPLACE INTO ids (code, n) VALUES ('x', 'bad')", "Incorrect integer value"},
 		{"REPLACE INTO ids (id, code) VALUES (1)", "column count does not match"},
 	} {
@@ -286,7 +286,7 @@ func TestIssue448MutationDirectErrorReturns(t *testing.T) {
 	}{
 		{"INSERT INTO ids (code) VALUES ('x') ON DUPLICATE KEY UPDATE", "malformed INSERT"},
 		{"INSERT INTO missing (id) VALUES (1)", "table does not exist"},
-		{"INSERT INTO ids (missing) VALUES (1)", "unknown or duplicate column"},
+		{"INSERT INTO ids (missing) VALUES (1)", "Unknown column 'missing'"},
 		{"INSERT INTO ids (id, code) VALUES (1)", "column count does not match"},
 		{"INSERT INTO ids (id, code) VALUES ('bad', 'x')", "Incorrect integer value"},
 		{"INSERT INTO missing (code, n) VALUES ('x', 1) ON DUPLICATE KEY UPDATE n = 1", "table does not exist"},
@@ -314,7 +314,7 @@ func TestIssue448MutationDirectErrorReturns(t *testing.T) {
 		want  string
 	}{
 		{"REPLACE INTO missing (id, code) VALUES (1, 'x')", "table does not exist"},
-		{"REPLACE INTO ids (missing) VALUES ('x')", "unknown or duplicate column"},
+		{"REPLACE INTO ids (missing) VALUES ('x')", "Unknown column 'missing'"},
 		{"REPLACE INTO ids (code, n) VALUES ('x', 'bad')", "Incorrect integer value"},
 		{"REPLACE INTO ids (id, code) VALUES (1)", "column count does not match"},
 	} {
