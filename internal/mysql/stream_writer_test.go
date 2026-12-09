@@ -693,3 +693,44 @@ func TestStreamWriterPreparedMetadata(t *testing.T) {
 		t.Fatalf("writer sequence = %d, want 7", writer.Sequence())
 	}
 }
+
+func TestPacketContinuationRoundTrip(t *testing.T) {
+	sizes := []int{maximumPacketFrame - 1, maximumPacketFrame, maximumPacketFrame + 1, 2*maximumPacketFrame + 1}
+	for _, start := range []byte{0, 254, 255} {
+		for _, size := range sizes {
+			payload := bytes.Repeat([]byte{42}, size)
+			var wire bytes.Buffer
+			writer := NewStreamWriter(&wire, start, 0)
+			if err := writer.WritePacket(payload); err != nil {
+				t.Fatalf("start=%d size=%d: WritePacket: %v", start, size, err)
+			}
+			frames := (size + maximumPacketFrame) / maximumPacketFrame
+			wantSequence := start + byte(frames-1)
+			sequence, got, err := readPacket(&wire, int64(size))
+			if err != nil {
+				t.Errorf("start=%d size=%d: readPacket: %v", start, size, err)
+				continue
+			}
+			if sequence != wantSequence {
+				t.Errorf("start=%d size=%d: sequence = %d, want %d", start, size, sequence, wantSequence)
+			}
+			if !bytes.Equal(got, payload) {
+				t.Errorf("start=%d size=%d: payload mismatch: got %d bytes", start, size, len(got))
+			}
+		}
+	}
+}
+
+func TestPacketContinuationRejectsWrongSequenceAtWrap(t *testing.T) {
+	payload := bytes.Repeat([]byte{42}, maximumPacketFrame+1)
+	var wire bytes.Buffer
+	writer := NewStreamWriter(&wire, 255, 0)
+	if err := writer.WritePacket(payload); err != nil {
+		t.Fatal(err)
+	}
+	frames := wire.Bytes()
+	frames[4+maximumPacketFrame+3] = 9
+	if _, _, err := readPacket(bytes.NewReader(frames), int64(len(payload))); err == nil {
+		t.Fatal("readPacket accepted a wrong continuation sequence at wrap")
+	}
+}
