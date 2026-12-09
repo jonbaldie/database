@@ -49,16 +49,16 @@ func TestWireDuplicateColumnIsNotUnknownColumn(t *testing.T) {
 			t.Fatalf("%s: %v", query, err)
 		}
 	}
-	cases := []string{
-		"INSERT INTO t (id, id) VALUES (2, 3)",
-		"UPDATE t SET label = 'b', label = 'c' WHERE id = 1",
-		"INSERT INTO t (id, label) VALUES (1, 'x') ON DUPLICATE KEY UPDATE label = 'b', label = 'c'",
+	cases := []struct{ query, message string }{
+		{"INSERT INTO t (id, id) VALUES (2, 3)", "Column 'id' specified twice"},
+		{"UPDATE t SET label = 'b', label = 'c' WHERE id = 1", "Column 'label' specified twice"},
+		{"INSERT INTO t (id, label) VALUES (1, 'x') ON DUPLICATE KEY UPDATE label = 'b', label = 'c'", "Column 'label' specified twice"},
 	}
-	for _, query := range cases {
-		_, err := db.Exec(query)
+	for _, tc := range cases {
+		_, err := db.Exec(tc.query)
 		mysqlErr := wireError(t, err)
-		if mysqlErr.Number != 1110 || mysqlErr.Message != "Column 'label' specified twice" && query != cases[0] {
-			t.Fatalf("%s: wire err = %d %q, want 1110", query, mysqlErr.Number, mysqlErr.Message)
+		if mysqlErr.Number != 1110 || mysqlErr.Message != tc.message {
+			t.Fatalf("%s: wire err = %d %q, want 1110 %q", tc.query, mysqlErr.Number, mysqlErr.Message, tc.message)
 		}
 	}
 }

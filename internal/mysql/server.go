@@ -692,6 +692,10 @@ func errUnknownColumn(name, clause string) sqlFailure {
 	return sqlFailure{1054, "42S22", message}
 }
 
+func errDuplicateColumn(name string) error {
+	return sqlFailure{1110, "42S21", "Column '" + name + "' specified twice"}
+}
+
 func unknownColumnName(failure sqlFailure) string {
 	_, found, ok := strings.Cut(failure.message, "'")
 	if !ok {
@@ -2041,8 +2045,11 @@ func parseUpsertAssignments(text string, indexes map[string]int) ([]upsertAssign
 			return nil, sqlFailure{1064, "42000", "invalid ON DUPLICATE KEY UPDATE column"}
 		}
 		index, found := indexes[catalog.Key(column)]
-		if !found || seen[index] {
+		if !found {
 			return nil, errUnknownColumn(column, "field list")
+		}
+		if seen[index] {
+			return nil, errDuplicateColumn(column)
 		}
 		candidate, valuesReference, err := upsertValuesReference(raw, indexes)
 		if err != nil {
@@ -2628,8 +2635,11 @@ func insertColumnIndexes(table catalog.Table, columns []string) ([]int, error) {
 	seen := make(map[int]bool, len(columns))
 	for index, column := range columns {
 		columnIndex, found := indexes[catalog.Key(column)]
-		if !found || seen[columnIndex] {
+		if !found {
 			return nil, errUnknownColumn(column, "field list")
+		}
+		if seen[columnIndex] {
+			return nil, errDuplicateColumn(column)
 		}
 		seen[columnIndex], result[index] = true, columnIndex
 	}
@@ -3083,8 +3093,11 @@ func assignmentValues(value string, indexes map[string]int) ([]updateAssignment,
 			return nil, sqlFailure{1064, "42000", "invalid UPDATE column"}
 		}
 		index, found := indexes[catalog.Key(column)]
-		if !found || seen[index] {
+		if !found {
 			return nil, errUnknownColumn(column, "field list")
+		}
+		if seen[index] {
+			return nil, errDuplicateColumn(column)
 		}
 		seen[index] = true
 		updates = append(updates, updateAssignment{column: index, value: strings.TrimSpace(rawValue)})
