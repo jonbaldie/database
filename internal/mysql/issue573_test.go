@@ -127,3 +127,58 @@ func TestGroupingSeparatesUnequalMixedNumerics(t *testing.T) {
 		t.Fatalf("group rows = %#v, want [[2] [2]]", result.rows)
 	}
 }
+
+func TestRelationalHashKeyAgreesOnMixedNumerics(t *testing.T) {
+	intOperand := relationOperand{column: 0, isColumn: true, definition: relationColumn{typeName: "INT"}}
+	decimalOperand := relationOperand{column: 0, isColumn: true, definition: relationColumn{typeName: "DECIMAL(5,2)"}}
+	intKey, ok, err := relationalHashKey(intOperand, characterType{}, relationRow{values: []string{"1"}})
+	if err != nil || !ok {
+		t.Fatalf("int key: ok=%v err=%v", ok, err)
+	}
+	decimalKey, ok, err := relationalHashKey(decimalOperand, characterType{}, relationRow{values: []string{"1.00"}})
+	if err != nil || !ok {
+		t.Fatalf("decimal key: ok=%v err=%v", ok, err)
+	}
+	if intKey != decimalKey {
+		t.Fatalf("hash keys differ: int=%q decimal=%q, want equal for equal numerics", intKey, decimalKey)
+	}
+	twoKey, _, err := relationalHashKey(decimalOperand, characterType{}, relationRow{values: []string{"2.00"}})
+	if err != nil {
+		t.Fatalf("two key: %v", err)
+	}
+	if intKey == twoKey {
+		t.Fatal("hash keys for 1 and 2.00 must differ")
+	}
+	if _, allowed := hashJoinComparison(intOperand, decimalOperand); !allowed {
+		t.Fatal("hash join must accept INT and DECIMAL operands")
+	}
+	varcharOperand := relationOperand{column: 0, isColumn: true, definition: relationColumn{typeName: "VARCHAR(10)"}}
+	if _, allowed := hashJoinComparison(intOperand, varcharOperand); allowed {
+		t.Fatal("hash join must decline INT against VARCHAR")
+	}
+	doubleOperand := relationOperand{column: 0, isColumn: true, definition: relationColumn{typeName: "DOUBLE"}}
+	if _, allowed := hashJoinComparison(intOperand, doubleOperand); allowed {
+		t.Fatal("hash join must decline INT against DOUBLE")
+	}
+}
+
+func TestMixedNumericJoinMatchesEqualValues(t *testing.T) {
+	executor := ddlExecutorForTest(t)
+	for _, statement := range []string{
+		"CREATE TABLE ja (i INT)",
+		"CREATE TABLE jb (d DECIMAL(5,2))",
+		"INSERT INTO ja VALUES (1), (2)",
+		"INSERT INTO jb VALUES (1.00), (3.00)",
+	} {
+		if _, err := executeStatement(executor, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	result, err := executeStatement(executor, "SELECT ja.i FROM ja JOIN jb ON ja.i = jb.d")
+	if err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if !equalRows(result.rows, [][]string{{"1"}}) {
+		t.Fatalf("join rows = %#v, want [[1]]", result.rows)
+	}
+}
