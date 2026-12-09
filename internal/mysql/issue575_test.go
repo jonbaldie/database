@@ -36,7 +36,6 @@ func errString(err error) string {
 	return err.Error()
 }
 
-
 func TestCheckConstraintUsesStructuredColumn(t *testing.T) {
 	err := checkConstraintColumnFailure(catalog.Constraint{Name: "c1"}, errUnknownColumn("nosuch", ""))
 	if !isFailureCode(err, 3820) {
@@ -59,5 +58,13 @@ func TestCheckConstraintUsesStructuredColumn(t *testing.T) {
 	other := sqlFailure{code: 1064, state: "42000", message: "syntax error"}
 	if got := unknownColumnInClause(other, "where clause"); got != error(other) {
 		t.Fatalf("non-1054 wrap changed err = %v", got)
+	}
+	claused := errUnknownColumn("z", "field list")
+	if got := unknownColumnInClause(claused, "where clause"); got.Error() != "Unknown column 'z' in 'field list'" {
+		t.Fatalf("existing clause overwritten = %q", got.Error())
+	}
+	unquoted := sqlFailure{code: 1054, state: "42S22", message: "unknown column without quotes"}
+	if got := unknownColumnInClause(unquoted, "where clause"); got != error(unquoted) {
+		t.Fatalf("unquoted wrap changed err = %v", got)
 	}
 }

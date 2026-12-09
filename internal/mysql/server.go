@@ -706,6 +706,9 @@ func unknownColumnInClause(err error, clause string) error {
 	if !errors.As(err, &failure) || failure.code != 1054 {
 		return err
 	}
+	if strings.Contains(failure.message, "' in '") {
+		return err
+	}
 	name := unknownColumnName(failure)
 	if name == "" {
 		return err
