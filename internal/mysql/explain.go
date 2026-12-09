@@ -181,6 +181,10 @@ func queryResultMemory(rows [][]string, nulls [][]bool) int {
 }
 
 func (s *textStatementExecutor) snapshotExplanation(format string, connectionID uint32) (*queryResult, error) {
+	target, found := s.server.connections.sessionByID(connectionID)
+	if !found || !s.canObserve(target.username) {
+		return nil, sqlFailure{1094, "HY000", "unknown or inactive connection ID"}
+	}
 	document, found := s.server.explanations.snapshot(connectionID)
 	if !found {
 		return nil, sqlFailure{1094, "HY000", "unknown or inactive connection ID"}
