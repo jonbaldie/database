@@ -12,6 +12,7 @@ func TestCommitWriteBatchRefusesStaleBase(t *testing.T) {
 	}
 	store.mu.Lock()
 	base := cloneDefinition(store.definition)
+	baseRevision := store.revision
 	store.mu.Unlock()
 	staged := cloneDefinition(base)
 	staged.Accounts["stagedacct"] = Account{Name: "stagedacct", PasswordHash: "hash"}
@@ -19,7 +20,7 @@ func TestCommitWriteBatchRefusesStaleBase(t *testing.T) {
 	if err := store.CreateAccount(Account{Name: "keeper", PasswordHash: "hash"}); err != nil {
 		t.Fatalf("create keeper: %v", err)
 	}
-	err = store.commitWriteBatch(base, staged)
+	err = store.commitWriteBatch(base, staged, baseRevision)
 	if !errors.Is(err, ErrRevisionConflict) {
 		t.Fatalf("stale publish err = %v, want ErrRevisionConflict", err)
 	}
