@@ -161,3 +161,38 @@ func TestGroupedHavingOnDeterminedColumnReturnsRows(t *testing.T) {
 		t.Fatalf("rows = %v, want [[grace]]", result.rows)
 	}
 }
+
+func TestUnknownColumnErrorIndexesAreZero(t *testing.T) {
+	if index, err := setOrderColumn("nosuch", []string{"a"}); index != 0 || err == nil {
+		t.Fatalf("order column index = %d err = %v", index, err)
+	}
+	if index, err := setOrderColumn("9", []string{"a"}); index != 0 || err == nil {
+		t.Fatalf("order ordinal index = %d err = %v", index, err)
+	}
+	indexes := map[string]int{catalog.Key("id"): 0}
+	if index, ok, err := upsertValuesReference("VALUES(nosuch)", indexes); index != 0 || ok || err == nil {
+		t.Fatalf("values ref index = %d ok = %v err = %v", index, ok, err)
+	}
+	view := informationSchemaView{columns: []informationSchemaColumn{{name: "x"}}}
+	if index, err := informationSchemaColumnIndex(view, "nosuch"); index != 0 || err == nil {
+		t.Fatalf("information schema index = %d err = %v", index, err)
+	}
+	projections := []relationalProjection{{}}
+	_, ordinal, err := relationalOrderOrdinal("9", relationalOrder{}, projections)
+	if !ordinal || errString(err) != "Unknown column '9' in 'order clause'" {
+		t.Fatalf("order ordinal ok = %v err = %v", ordinal, err)
+	}
+}
+
+func TestGroupedIdentifierValueReturnsResolvedValue(t *testing.T) {
+	columns := []relationColumn{{table: "items", name: "label", typeName: "VARCHAR"}}
+	plan := &relationalSelectPlan{source: relationalSource{columns: columns}}
+	determined := map[string]bool{relationTableInstanceKey(columns[0]): true}
+	value, err := plan.groupedIdentifierValue("label", determined)
+	if err != nil {
+		t.Fatalf("grouped identifier: %v", err)
+	}
+	if value.kind != valueString {
+		t.Fatalf("grouped identifier kind = %v, want string", value.kind)
+	}
+}
