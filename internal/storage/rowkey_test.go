@@ -44,6 +44,10 @@ func TestRowKeyUniqueIndexSurvivesDeleteAndReopen(t *testing.T) {
 	if err := txn.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	row, found := engine.LookupUnique("app", "items", "code", "c")
+	if !found || len(row) != 3 || row[0] != "3" {
+		t.Fatalf("unique lookup c = %#v found=%t, want row id 3", row, found)
+	}
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -62,6 +66,47 @@ func TestRowKeyUniqueIndexSurvivesDeleteAndReopen(t *testing.T) {
 	}
 	if err := txn.Insert("app", "items", []string{"7", "d", "ok"}); err != nil {
 		t.Fatalf("insert fresh unique code d after reopen: %v", err)
+	}
+	if err := txn.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRowKeyRebuildOnSchemaChange(t *testing.T) {
+	engine, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	if err := engine.EnsureTable("app", "items", []string{"id", "code"}, []string{"id"}, [][]string{{"code"}}); err != nil {
+		t.Fatal(err)
+	}
+	txn, err := engine.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := txn.Insert("app", "items", []string{"1", "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := txn.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.EnsureTable("app", "items", []string{"id", "code", "val"}, []string{"id"}, [][]string{{"code"}}); err != nil {
+		t.Fatal(err)
+	}
+	row, found := engine.LookupUnique("app", "items", "code", "a")
+	if !found || len(row) == 0 || row[0] != "1" {
+		t.Fatalf("unique lookup a after schema change = %#v found=%t, want row id 1", row, found)
+	}
+	txn, err = engine.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := txn.Insert("app", "items", []string{"2", "a", "dup"}); err == nil {
+		t.Fatal("insert duplicate unique code a after schema change succeeded")
+	}
+	if err := txn.Insert("app", "items", []string{"2", "b", "ok"}); err != nil {
+		t.Fatalf("insert fresh unique code b after schema change: %v", err)
 	}
 	if err := txn.Commit(); err != nil {
 		t.Fatal(err)
