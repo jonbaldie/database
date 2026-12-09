@@ -537,6 +537,51 @@ func evaluateComposedScalar(context *composedQueryContext, expression string, ou
 	return value, scalarMetadata(expression, value.render(), value), nil
 }
 
+// unrenderTimestampResult converts TIMESTAMP cells of an inner result back
+// from session-local presentation text to the stored UTC form, so composed
+// operators compare and pass through instants rather than rendered text.
+func unrenderTimestampResult(result *queryResult, offset int) {
+	if result == nil || offset == 0 {
+		return
+	}
+	for column := range result.columns {
+		definition := resultColumnDefinition(result.columns[column], column, result.metadata)
+		if definition.typ != mysqlTypeTimestamp {
+			continue
+		}
+		for row := range result.rows {
+			if resultValueIsNull(row, column, result.nulls) {
+				continue
+			}
+			if converted, err := renderTimestampFixedOffset(result.rows[row][column], -offset, int(definition.decimals)); err == nil {
+				result.rows[row][column] = converted
+			}
+		}
+	}
+}
+
+func executorTimeZoneOffset(s *relationExecutor) int {
+	if s == nil || s.session == nil {
+		return 0
+	}
+	offset, err := sessionTimeZoneOffset(s.session)
+	if err != nil {
+		return 0
+	}
+	return offset
+}
+
+func contextTimeZoneOffset(context *composedQueryContext) int {
+	if context == nil || context.executor == nil || context.executor.session == nil {
+		return 0
+	}
+	offset, err := sessionTimeZoneOffset(context.executor.session)
+	if err != nil {
+		return 0
+	}
+	return offset
+}
+
 func executeScalarSubquery(context *composedQueryContext, query string, outer *outerRelationScope, runtimePrefixes ...string) (exprValue, columnMetadata, error) {
 	if context == nil {
 		return exprValue{}, columnMetadata{}, unsupportedExpression()
@@ -545,6 +590,11 @@ func executeScalarSubquery(context *composedQueryContext, query string, outer *o
 	if err != nil {
 		return exprValue{}, columnMetadata{}, err
 	}
+	result, err = materializeQueryResult(result)
+	if err != nil {
+		return exprValue{}, columnMetadata{}, err
+	}
+	unrenderTimestampResult(result, contextTimeZoneOffset(context))
 	value, definition, err := scalarSubqueryValue(result)
 	if err != nil {
 		return exprValue{}, columnMetadata{}, err
@@ -916,6 +966,7 @@ func (plan inSubqueryPredicate) executeScope(scope *outerRelationScope) (*queryR
 	if err != nil {
 		return nil, err
 	}
+	unrenderTimestampResult(result, contextTimeZoneOffset(plan.context))
 	if len(result.columns) != 1 {
 		return nil, sqlFailure{1241, "21000", "operand should contain 1 column"}
 	}
@@ -1960,11 +2011,12 @@ func isScalarSubqueryExpression(expression string) bool {
 	return ok
 }
 
-func queryResultTable(name string, result *queryResult) (catalog.Table, error) {
+func queryResultTable(name string, result *queryResult, offset int) (catalog.Table, error) {
 	result, err := materializeQueryResult(result)
 	if err != nil {
 		return catalog.Table{}, err
 	}
+	unrenderTimestampResult(result, offset)
 	table := catalog.Table{Name: name, Columns: append([]string(nil), result.columns...), Rows: make([][]string, len(result.rows)), ColumnTypes: make([]string, len(result.columns))}
 	for index, row := range result.rows {
 		table.Rows[index] = append([]string(nil), row...)

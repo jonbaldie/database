@@ -2,6 +2,32 @@ package mysql
 
 import "testing"
 
+func TestUnrenderTimestampResultConvertsOnlyTimestampCells(t *testing.T) {
+	result := &queryResult{
+		columns:  []string{"ts", "label"},
+		rows:     [][]string{{"2024-01-01 12:00:00", "2024-01-01 12:00:00"}},
+		nulls:    [][]bool{{false, false}},
+		metadata: []columnMetadata{{typ: mysqlTypeTimestamp}, {typ: mysqlTypeVarChar}},
+	}
+	unrenderTimestampResult(result, 120)
+	if result.rows[0][0] != "2024-01-01 10:00:00" {
+		t.Fatalf("timestamp cell = %q, want UTC 10:00", result.rows[0][0])
+	}
+	if result.rows[0][1] != "2024-01-01 12:00:00" {
+		t.Fatalf("varchar cell changed: %q", result.rows[0][1])
+	}
+	unrenderTimestampResult(result, 0)
+	if result.rows[0][0] != "2024-01-01 10:00:00" {
+		t.Fatalf("zero offset changed cell: %q", result.rows[0][0])
+	}
+	unrenderTimestampResult(nil, 120)
+	nullResult := &queryResult{columns: []string{"ts"}, rows: [][]string{{"2024-01-01 12:00:00"}}, nulls: [][]bool{{true}}, metadata: []columnMetadata{{typ: mysqlTypeTimestamp}}}
+	unrenderTimestampResult(nullResult, 120)
+	if nullResult.rows[0][0] != "2024-01-01 12:00:00" {
+		t.Fatalf("null cell changed: %q", nullResult.rows[0][0])
+	}
+}
+
 func TestTimestampRenderingThroughAggregatesAndSubqueries(t *testing.T) {
 	executor := ddlExecutorForTest(t)
 	for _, query := range []string{

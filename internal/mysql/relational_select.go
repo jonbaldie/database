@@ -1216,6 +1216,10 @@ func (p *relationalSelectPlan) renderTemporalResults(rows [][]string, nulls [][]
 		return
 	}
 	for index, projection := range p.projection {
+		if projection.metadata.typ == mysqlTypeTimestamp {
+			renderTemporalColumn(rows, nulls, index, offset, int(projection.metadata.decimals))
+			continue
+		}
 		if !projectionNeedsTemporalRendering(projection) {
 			continue
 		}

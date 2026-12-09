@@ -129,7 +129,7 @@ func parseInformationSchemaTableSource(s *relationExecutor, parts []string, rema
 		return relationalTableSource{}, "", true, sqlFailure{1105, "HY000", "unsupported information_schema view '" + name + "'"}
 	}
 	result := informationSchemaQueryResult(s.session, view)
-	table, err := queryResultTable(view.name, result)
+	table, err := queryResultTable(view.name, result, executorTimeZoneOffset(s))
 	if err != nil {
 		return relationalTableSource{}, "", true, err
 	}
@@ -168,7 +168,7 @@ func parseCTETableSource(s *relationExecutor, parts []string, remainder string) 
 	if err != nil {
 		return relationalTableSource{}, "", true, err
 	}
-	table, err := queryResultTable(relation.name, relation.result)
+	table, err := queryResultTable(relation.name, relation.result, executorTimeZoneOffset(s))
 	if err != nil {
 		return relationalTableSource{}, "", true, err
 	}
@@ -235,7 +235,7 @@ func parseDerivedTableSource(s *relationExecutor, text string) (relationalTableS
 	if err != nil {
 		return relationalTableSource{}, "", err
 	}
-	table, err := queryResultTable(alias, result)
+	table, err := queryResultTable(alias, result, executorTimeZoneOffset(s))
 	if err != nil {
 		return relationalTableSource{}, "", err
 	}
