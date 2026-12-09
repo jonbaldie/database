@@ -425,7 +425,7 @@ func resolveRelationalWindow(spec relationalWindowSpec, named map[string]relatio
 	name := strings.TrimPrefix(spec.partition[0], "@")
 	resolved, found := named[catalog.Key(name)]
 	if !found {
-		return relationalWindowSpec{}, sqlFailure{1054, "42S22", "Unknown window '" + name + "'"}
+		return relationalWindowSpec{}, sqlFailure{3579, "HY000", "Unknown window '" + name + "'"}
 	}
 	return resolved, nil
 }
