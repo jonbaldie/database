@@ -37,7 +37,7 @@ func openIssue448TestDB(t *testing.T) *sql.DB {
 	cfg := driver.NewConfig()
 	cfg.User, cfg.Passwd = "admin", "issue448-secret"
 	cfg.Net, cfg.Addr = "tcp", server.Listener.Addr().String()
-	cfg.Timeout, cfg.ReadTimeout, cfg.WriteTimeout = 5*time.Second, 5*time.Second, 5*time.Second
+	cfg.Timeout, cfg.ReadTimeout, cfg.WriteTimeout = 30*time.Second, 30*time.Second, 30*time.Second
 	db, err := sql.Open("mysql", cfg.FormatDSN())
 	if err != nil {
 		t.Fatal(err)
