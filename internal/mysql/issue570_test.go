@@ -2,6 +2,29 @@ package mysql
 
 import "testing"
 
+func TestUnrenderTimestampRowsConvertsCopiedRows(t *testing.T) {
+	defs := []columnMetadata{{typ: mysqlTypeTimestamp}, {typ: mysqlTypeVarchar}, {typ: mysqlTypeTimestamp}}
+	rows := [][]string{
+		{"2024-01-01 12:00:00", "2024-01-01 12:00:00", storedSQLNullValue},
+		{"not-a-date", "x", "2024-06-01 12:00:00"},
+	}
+	unrenderTimestampRows(rows, defs, 120)
+	want := [][]string{
+		{"2024-01-01 10:00:00", "2024-01-01 12:00:00", storedSQLNullValue},
+		{"not-a-date", "x", "2024-06-01 10:00:00"},
+	}
+	if !equalRows(rows, want) {
+		t.Fatalf("rows = %#v, want %#v", rows, want)
+	}
+	unrenderTimestampRows(rows, defs, 0)
+	if !equalRows(rows, want) {
+		t.Fatalf("zero offset changed rows = %#v", rows)
+	}
+	if got := contextTimeZoneOffset(&composedQueryContext{executor: &relationExecutor{}}); got != 0 {
+		t.Fatalf("sessionless executor context offset = %d, want 0", got)
+	}
+}
+
 func TestUnrenderTimestampResultConvertsOnlyTimestampCells(t *testing.T) {
 	result := &queryResult{
 		columns:  []string{"ts", "label"},
@@ -107,6 +130,13 @@ func TestTimestampRenderingThroughAggregatesAndSubqueries(t *testing.T) {
 	}
 	if !equalRows(result.rows, [][]string{{"2024-01-01 10:00:00"}}) {
 		t.Fatalf("scalar row rows = %#v, want [[2024-01-01 10:00:00]]", result.rows)
+	}
+	result, err = executeStatement(executor, "SELECT id FROM ts WHERE ts IN (SELECT ts FROM ts)")
+	if err != nil {
+		t.Fatalf("in subquery select: %v", err)
+	}
+	if !equalRows(result.rows, [][]string{{"1"}}) {
+		t.Fatalf("in subquery rows = %#v, want [[1]]", result.rows)
 	}
 	result, err = executeStatement(executor, "WITH d AS (SELECT ts FROM ts) SELECT d1.ts, d2.ts FROM d d1, d d2")
 	if err != nil {
