@@ -88,7 +88,7 @@ func (source *relationalSource) appendTable(table relationalTableSource, using [
 		leftIndex, leftOK := findRelationColumnIndex(source.columns, "", name)
 		rightIndex, rightOK := findRelationColumnIndex(table.columns, "", name)
 		if !leftOK || !rightOK {
-			return sqlFailure{1054, "42S22", "unknown column '" + name + "' in 'USING clause'"}
+			return errUnknownColumn(name, "USING clause")
 		}
 		source.columns[leftIndex].coalesce = rowOffset + rightIndex
 		table.columns[rightIndex].hidden = true

@@ -1,6 +1,10 @@
 package mysql
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/jonbaldie/database/internal/catalog"
+)
 
 func TestUnknownWindowUsesWindowErrorNumber(t *testing.T) {
 	executor := newPointLookupTestExecutor(t)
@@ -32,3 +36,28 @@ func errString(err error) string {
 	return err.Error()
 }
 
+
+func TestCheckConstraintUsesStructuredColumn(t *testing.T) {
+	err := checkConstraintColumnFailure(catalog.Constraint{Name: "c1"}, errUnknownColumn("nosuch", ""))
+	if !isFailureCode(err, 3820) {
+		t.Fatalf("check err = %v, want 3820", err)
+	}
+	if got, want := err.Error(), "Check constraint 'c1' refers to non-existing column 'nosuch'."; got != want {
+		t.Fatalf("check err = %q, want %q", got, want)
+	}
+	legacy := sqlFailure{code: 1054, state: "42S22", message: "unknown column 'legacy'"}
+	legacyErr := checkConstraintColumnFailure(catalog.Constraint{Name: "c1"}, legacy)
+	if got, want := legacyErr.Error(), "Check constraint 'c1' refers to non-existing column 'legacy'."; got != want {
+		t.Fatalf("legacy check err = %q, want %q", got, want)
+	}
+	if got := errUnknownColumn("x", "where clause"); got.code != 1054 || got.Error() != "Unknown column 'x' in 'where clause'" {
+		t.Fatalf("constructor = %#v", got)
+	}
+	if got := unknownColumnInClause(errUnknownColumn("y", ""), "on clause"); got.Error() != "Unknown column 'y' in 'on clause'" {
+		t.Fatalf("clause wrap = %q", got.Error())
+	}
+	other := sqlFailure{code: 1064, state: "42000", message: "syntax error"}
+	if got := unknownColumnInClause(other, "where clause"); got != error(other) {
+		t.Fatalf("non-1054 wrap changed err = %v", got)
+	}
+}

@@ -298,7 +298,7 @@ func nonFiniteResult() error {
 }
 
 func unknownColumnError(name string) error {
-	return sqlFailure{1054, "42S22", "Unknown column '" + name + "' in 'field list'"}
+	return errUnknownColumn(name, "field list")
 }
 
 func checkFinite(value float64) (exprValue, error) {

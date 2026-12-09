@@ -684,6 +684,35 @@ type sqlFailure struct {
 	state, message string
 }
 
+func errUnknownColumn(name, clause string) sqlFailure {
+	message := "Unknown column '" + name + "'"
+	if clause != "" {
+		message += " in '" + clause + "'"
+	}
+	return sqlFailure{1054, "42S22", message}
+}
+
+func unknownColumnName(failure sqlFailure) string {
+	_, found, ok := strings.Cut(failure.message, "'")
+	if !ok {
+		return ""
+	}
+	name, _, _ := strings.Cut(found, "'")
+	return name
+}
+
+func unknownColumnInClause(err error, clause string) error {
+	var failure sqlFailure
+	if !errors.As(err, &failure) || failure.code != 1054 {
+		return err
+	}
+	name := unknownColumnName(failure)
+	if name == "" {
+		return err
+	}
+	return errUnknownColumn(name, clause)
+}
+
 func (e sqlFailure) Error() string { return e.message }
 
 // sqlDiagnostic is one condition in the session diagnostics area. The area
