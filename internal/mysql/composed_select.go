@@ -284,7 +284,7 @@ func validateScalarWhere(context *composedQueryContext, whereText string, outer 
 		session = context.executor.session
 	}
 	_, err := compileRelationPredicateContext(whereText, nil, session, context, outer, runtimeKeys)
-	return err
+	return predicateAmbiguityInClause(err, "where clause")
 }
 
 func describeScalarSubqueryItem(context *composedQueryContext, query string, outer *outerRelationScope) (columnMetadata, error) {
@@ -424,7 +424,7 @@ func matchScalarWhere(context *composedQueryContext, whereText, termKey string, 
 	}
 	predicate, err := compileRelationPredicateContext(whereText, nil, session, context, outer, runtimeKeys)
 	if err != nil {
-		return false, err
+		return false, predicateAmbiguityInClause(err, "where clause")
 	}
 	return predicateMatches(predicate, relationRow{})
 }

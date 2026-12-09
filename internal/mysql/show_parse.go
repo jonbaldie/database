@@ -226,7 +226,8 @@ func compileShowWhere(session *session, names, types []string, where string) (re
 		}
 		columns[index] = relationColumn{name: name, typeName: typeName, index: index, coalesce: -1}
 	}
-	return compileRelationPredicate(where, columns, session)
+	predicate, err := compileRelationPredicate(where, columns, session)
+	return predicate, predicateAmbiguityInClause(err, "where clause")
 }
 
 // matchingShowRows evaluates the predicate against the displayed row, so a
