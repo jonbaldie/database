@@ -19,8 +19,8 @@ func TestReservedNamespaceNamesCannotBeCreated(t *testing.T) {
 		"CREATE SCHEMA IF NOT EXISTS sys",
 	}
 	for _, query := range queries {
-		if _, err := executeStatement(executor, query); err == nil || !strings.Contains(err.Error(), "reserved") {
-			t.Fatalf("%q: error = %v, want a reserved namespace error", query, err)
+		if _, err := executeStatement(executor, query); err == nil || !strings.Contains(err.Error(), "reserved") || !isFailureCode(err, 1044) {
+			t.Fatalf("%q: error = %v, want reserved error 1044", query, err)
 		}
 	}
 	if _, err := executeStatement(executor, "CREATE TABLE mysql.t (id INT)"); err == nil {
@@ -50,10 +50,10 @@ func TestOrdinaryNamespaceCreationStillWorks(t *testing.T) {
 			t.Fatalf("%q: %v", query, err)
 		}
 	}
-	if _, err := executeStatement(executor, "CREATE DATABASE information_schema"); err == nil || !strings.Contains(err.Error(), "read-only") {
-		t.Fatalf("information_schema: error = %v, want the read-only error", err)
+	if _, err := executeStatement(executor, "CREATE DATABASE information_schema"); err == nil || !strings.Contains(err.Error(), "read-only") || !isFailureCode(err, 1044) {
+		t.Fatalf("information_schema: error = %v, want read-only error 1044", err)
 	}
-	if _, err := executeStatement(executor, "CREATE DATABASE IF NOT EXISTS information_schema"); err == nil || !strings.Contains(err.Error(), "read-only") {
-		t.Fatalf("information_schema if not exists: error = %v, want the read-only error", err)
+	if _, err := executeStatement(executor, "CREATE DATABASE IF NOT EXISTS information_schema"); err == nil || !strings.Contains(err.Error(), "read-only") || !isFailureCode(err, 1044) {
+		t.Fatalf("information_schema if not exists: error = %v, want read-only error 1044", err)
 	}
 }
