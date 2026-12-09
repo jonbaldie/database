@@ -1,11 +1,104 @@
 package mysql
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/jonbaldie/database/internal/catalog"
+)
 
 func TestUnknownWindowUsesWindowErrorNumber(t *testing.T) {
 	executor := newPointLookupTestExecutor(t)
 	_, err := executeStatement(executor, "SELECT ROW_NUMBER() OVER w FROM items")
 	if !isFailureCode(err, 3579) {
 		t.Fatalf("unknown window err = %v, want 3579", err)
+	}
+}
+
+func TestUnknownColumnCarriesClauseText(t *testing.T) {
+	executor := newPointLookupTestExecutor(t)
+	_, err := executeStatement(executor, "SELECT id FROM items WHERE nosuch = 1")
+	if !isFailureCode(err, 1054) {
+		t.Fatalf("where err = %v, want 1054", err)
+	}
+	if got, want := err.Error(), "Unknown column 'nosuch' in 'where clause'"; got != want {
+		t.Fatalf("where err = %q, want %q", got, want)
+	}
+	_, err = executeStatement(executor, "SELECT nosuch FROM items")
+	if got, want := errString(err), "Unknown column 'nosuch' in 'field list'"; got != want {
+		t.Fatalf("field list err = %q, want %q", got, want)
+	}
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func TestCheckConstraintUsesStructuredColumn(t *testing.T) {
+	err := checkConstraintColumnFailure(catalog.Constraint{Name: "c1"}, errUnknownColumn("nosuch", ""))
+	if !isFailureCode(err, 3820) {
+		t.Fatalf("check err = %v, want 3820", err)
+	}
+	if got, want := err.Error(), "Check constraint 'c1' refers to non-existing column 'nosuch'."; got != want {
+		t.Fatalf("check err = %q, want %q", got, want)
+	}
+	legacy := sqlFailure{code: 1054, state: "42S22", message: "unknown column 'legacy'"}
+	legacyErr := checkConstraintColumnFailure(catalog.Constraint{Name: "c1"}, legacy)
+	if got, want := legacyErr.Error(), "Check constraint 'c1' refers to non-existing column 'legacy'."; got != want {
+		t.Fatalf("legacy check err = %q, want %q", got, want)
+	}
+	if got := errUnknownColumn("x", "where clause"); got.code != 1054 || got.Error() != "Unknown column 'x' in 'where clause'" {
+		t.Fatalf("constructor = %#v", got)
+	}
+	if got := unknownColumnInClause(errUnknownColumn("y", ""), "on clause"); got.Error() != "Unknown column 'y' in 'on clause'" {
+		t.Fatalf("clause wrap = %q", got.Error())
+	}
+	other := sqlFailure{code: 1064, state: "42000", message: "syntax error"}
+	if got := unknownColumnInClause(other, "where clause"); got != error(other) {
+		t.Fatalf("non-1054 wrap changed err = %v", got)
+	}
+	claused := errUnknownColumn("z", "field list")
+	if got := unknownColumnInClause(claused, "where clause"); got.Error() != "Unknown column 'z' in 'field list'" {
+		t.Fatalf("existing clause overwritten = %q", got.Error())
+	}
+	unquoted := sqlFailure{code: 1054, state: "42S22", message: "unknown column without quotes"}
+	if got := unknownColumnInClause(unquoted, "where clause"); got != error(unquoted) {
+		t.Fatalf("unquoted wrap changed err = %v", got)
+	}
+}
+
+func TestUnknownColumnConstructorAndUsingClause(t *testing.T) {
+	if got := errUnknownColumn("a", ""); got.Error() != "Unknown column 'a'" {
+		t.Fatalf("bare constructor = %q", got.Error())
+	}
+	if got := errUnknownColumn("b", "where clause"); got.Error() != "Unknown column 'b' in 'where clause'" {
+		t.Fatalf("claused constructor = %q", got.Error())
+	}
+	executor := ddlExecutorForTest(t)
+	for _, statement := range []string{
+		"CREATE TABLE ua (id INT PRIMARY KEY, region INT)",
+		"CREATE TABLE ub (id INT PRIMARY KEY)",
+	} {
+		if _, err := executeStatement(executor, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	source := &relationalSource{
+		tables:  []relationalTableSource{{alias: "ua"}},
+		columns: []relationColumn{{name: "id"}},
+	}
+	right := relationalTableSource{alias: "ub", columns: []relationColumn{{name: "id"}}}
+	err := source.appendTable(right, []string{"region"})
+	if got, want := errString(err), "Unknown column 'region' in 'USING clause'"; got != want {
+		t.Fatalf("using err = %q, want %q", got, want)
+	}
+	if index, err := resolveRelationColumnMatch("id", []int{2}); err != nil || index != 2 {
+		t.Fatalf("single match = %d, %v", index, err)
+	}
+	_, err = resolveRelationColumnMatch("id", []int{0, 1})
+	if !isFailureCode(err, 1052) {
+		t.Fatalf("ambiguous err = %v, want 1052", err)
 	}
 }

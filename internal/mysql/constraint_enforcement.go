@@ -641,8 +641,7 @@ func checkConstraintColumnFailure(constraint catalog.Constraint, err error) erro
 	if !errors.As(err, &failure) || failure.code != 1054 {
 		return err
 	}
-	_, column, _ := strings.Cut(failure.message, "'")
-	column, _, _ = strings.Cut(column, "'")
+	column := unknownColumnName(failure)
 	return sqlFailure{3820, "HY000", "Check constraint '" + constraint.Name + "' refers to non-existing column '" + column + "'."}
 }
 

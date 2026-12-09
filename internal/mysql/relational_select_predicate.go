@@ -553,7 +553,7 @@ func relationColumnMatchesName(column relationColumn, qualifier, name string) bo
 func resolveRelationColumnMatch(text string, matched []int) (int, error) {
 	switch len(matched) {
 	case 0:
-		return 0, sqlFailure{1054, "42S22", "unknown column '" + text + "'"}
+		return 0, errUnknownColumn(text, "")
 	case 1:
 		return matched[0], nil
 	default:

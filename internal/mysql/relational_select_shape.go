@@ -141,7 +141,7 @@ func scalarProjection(expression, alias string) ([]relationalProjection, error) 
 func computedProjection(expression, alias string, columns []relationColumn, outer *outerRelationScope, session *session) ([]relationalProjection, error) {
 	metadata, err := relationExpressionMetadataContext(expression, columns, outer, session)
 	if err != nil {
-		return nil, err
+		return nil, unknownColumnInClause(err, "field list")
 	}
 	name := expression
 	if alias != "" {

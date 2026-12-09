@@ -1004,7 +1004,7 @@ func (p *relationalSelectPlan) compilePredicates() error {
 	if p.whereText != "" {
 		predicate, err := compileRelationPredicateContext(p.whereText, p.source.columns, p.session, p.composed, p.outer, runtimeKeys)
 		if err != nil {
-			return err
+			return unknownColumnInClause(err, "where clause")
 		}
 		p.where = predicate
 	}
@@ -1015,7 +1015,7 @@ func (p *relationalSelectPlan) compilePredicates() error {
 		join := &p.source.joins[index]
 		predicate, err := compileRelationPredicateContext(join.condition, join.columns, p.session, p.composed, p.outer, runtimeKeys)
 		if err != nil {
-			return err
+			return unknownColumnInClause(err, "on clause")
 		}
 		join.predicate = predicate
 		join.hash = compileRelationalHashJoin(*join)
