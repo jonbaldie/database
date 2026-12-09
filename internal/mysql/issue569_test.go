@@ -45,4 +45,7 @@ func TestSnapshotExplanationRequiresObservationRight(t *testing.T) {
 	if _, err := self.snapshotExplanation("json", 7); err != nil {
 		t.Fatalf("victim read own explanation: %v", err)
 	}
+	if _, err := observer.snapshotExplanation("json", 999); !isFailureCode(err, 1094) {
+		t.Fatalf("unknown connection: err = %v, want 1094", err)
+	}
 }
