@@ -90,7 +90,7 @@ func encodeBinaryValue(value string, definition columnMetadata) ([]byte, error) 
 	case mysqlTypeLongLong:
 		return encodeBinaryLongLong(value, definition.flags&mysqlUnsignedFlag != 0)
 	case mysqlTypeLong:
-		return encodeBinaryLong(value)
+		return encodeBinaryInteger(value, 32, definition.flags&mysqlUnsignedFlag != 0)
 	case mysqlTypeBit:
 		encoded, err := encodeBitResultValue(value, definition.length)
 		if err != nil {
@@ -299,13 +299,6 @@ func encodeBinaryLongLong(value string, unsigned bool) ([]byte, error) {
 	}
 	parsed, err := strconv.ParseInt(value, 10, 64)
 	binary.LittleEndian.PutUint64(encoded, uint64(parsed))
-	return encoded, err
-}
-
-func encodeBinaryLong(value string) ([]byte, error) {
-	parsed, err := strconv.ParseInt(value, 10, 32)
-	encoded := make([]byte, 4)
-	binary.LittleEndian.PutUint32(encoded, uint32(parsed))
 	return encoded, err
 }
 
