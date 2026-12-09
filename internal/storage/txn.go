@@ -109,7 +109,7 @@ func (overlay *tableOverlay) rejectDuplicateUnique(row, unique []string) error {
 	if uniqueKeyNullable(row, indexes) {
 		return nil
 	}
-	uniqueKey := rowKey(row, indexes)
+	uniqueKey := RowKey(row, indexes)
 	if !overlay.clear {
 		indexKey := strings.Join(unique, "\x00")
 		if position, exists := overlay.base.uniqueIdx[indexKey][uniqueKey]; exists {
@@ -145,7 +145,7 @@ func (overlay *tableOverlay) addInsertKeys(row []string) {
 		if overlay.uniqueKeys[indexKey] == nil {
 			overlay.uniqueKeys[indexKey] = map[string]struct{}{}
 		}
-		overlay.uniqueKeys[indexKey][rowKey(row, indexes)] = struct{}{}
+		overlay.uniqueKeys[indexKey][RowKey(row, indexes)] = struct{}{}
 	}
 }
 
@@ -159,7 +159,7 @@ func (overlay *tableOverlay) removeInsertKeys(row []string) {
 			continue
 		}
 		indexKey := strings.Join(unique, "\x00")
-		delete(overlay.uniqueKeys[indexKey], rowKey(row, indexes))
+		delete(overlay.uniqueKeys[indexKey], RowKey(row, indexes))
 	}
 }
 
@@ -489,7 +489,7 @@ func (state *overlayConstraintState) remove(row []string) {
 			continue
 		}
 		indexKey := strings.Join(unique, "\x00")
-		state.removedUnique[indexKey][rowKey(row, indexes)] = true
+		state.removedUnique[indexKey][RowKey(row, indexes)] = true
 	}
 }
 
@@ -510,7 +510,7 @@ func (state *overlayConstraintState) add(row []string) error {
 			continue
 		}
 		indexKey := strings.Join(unique, "\x00")
-		key := rowKey(row, indexes)
+		key := RowKey(row, indexes)
 		if state.uniqueExists(indexKey, key) {
 			return errDuplicateKey
 		}
