@@ -74,3 +74,20 @@ func TestWireUnsignedLongBinaryResult(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateBinaryValueHonoursUnsignedLong(t *testing.T) {
+	unsigned := columnMetadata{typ: mysqlTypeLong, flags: mysqlUnsignedFlag}
+	if err := validateBinaryValue("3000000000", unsigned); err != nil {
+		t.Fatalf("unsigned LONG validate: %v", err)
+	}
+	if err := validateBinaryValue("4294967295", unsigned); err != nil {
+		t.Fatalf("unsigned LONG max validate: %v", err)
+	}
+	signed := columnMetadata{typ: mysqlTypeLong}
+	if err := validateBinaryValue("3000000000", signed); err == nil {
+		t.Fatal("signed LONG validate accepted out-of-range value")
+	}
+	if err := validateBinaryValue("-2147483648", signed); err != nil {
+		t.Fatalf("signed LONG min validate: %v", err)
+	}
+}
