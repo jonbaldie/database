@@ -306,16 +306,20 @@ func compileRelationOperandContext(text string, columns []relationColumn, sessio
 	if value, err := evaluateScalarResolved(text, nil, session); err == nil {
 		return relationOperand{raw: text, value: value}, nil
 	}
-	column, err := resolveRelationColumn(text, columns)
+	local := outerRelationScope{columns: columns, parent: outer}
+	scope, column, err := lookupPredicateColumn(text, &local)
 	if err == nil {
-		return relationOperand{column: column, isColumn: true, raw: text, definition: columns[column]}, nil
-	}
-	if outer != nil {
-		if value, outerErr := outerRelationValue(text, outer); outerErr == nil {
-			return relationOperand{raw: text, value: value, bound: true}, nil
+		if scope == &local {
+			return relationOperand{column: column, isColumn: true, raw: text, definition: columns[column]}, nil
 		}
+		value, err := relationColumnValue(scope.columns, column, scope.row)
+		return relationOperand{raw: text, value: value, bound: true}, err
 	}
-	if _, expressionErr := evaluateRelationExpressionContext(text, columns, sampleRelationRow(columns), outer, session); expressionErr != nil {
+	local.row = sampleRelationRow(columns)
+	if _, expressionErr := evaluatePredicateExpression(text, &local, session); expressionErr != nil {
+		if _, ambiguous := err.(ambiguousPredicateColumn); ambiguous && expressionErr == unsupportedExpression() {
+			return relationOperand{}, err
+		}
 		return relationOperand{}, expressionErr
 	}
 	return relationOperand{computed: true, raw: text, columns: columns, outer: outer, session: session}, nil
@@ -405,7 +409,8 @@ func relationOperandValue(operand relationOperand, row relationRow) (exprValue, 
 		return value, err
 	}
 	if operand.computed {
-		return evaluateRelationExpressionContext(operand.raw, operand.columns, row, operand.outer, operand.session)
+		scope := outerRelationScope{columns: operand.columns, row: row, parent: operand.outer}
+		return evaluatePredicateExpression(operand.raw, &scope, operand.session)
 	}
 	if !operand.isColumn {
 		return operand.value, nil
@@ -418,6 +423,46 @@ func relationOperandValue(operand relationOperand, row relationRow) (exprValue, 
 		raw = row.values[operand.definition.coalesce]
 	}
 	return relationStoredValue(operand.definition, raw)
+}
+
+type ambiguousPredicateColumn string
+
+func (name ambiguousPredicateColumn) Error() string {
+	return "ambiguous column '" + string(name) + "'"
+}
+
+func predicateAmbiguityInClause(err error, clause string) error {
+	if name, ok := err.(ambiguousPredicateColumn); ok {
+		return errAmbiguousColumn(string(name), clause)
+	}
+	return err
+}
+
+func lookupPredicateColumn(name string, local *outerRelationScope) (*outerRelationScope, int, error) {
+	for scope := local; scope != nil; scope = scope.parent {
+		index, err := resolveRelationColumn(name, scope.columns)
+		if err == nil {
+			return scope, index, nil
+		}
+		if failure, ok := err.(sqlFailure); ok && failure.code == 1052 {
+			parts, _ := splitQualifiedIdentifier(name)
+			return nil, 0, ambiguousPredicateColumn(strings.Join(parts, "."))
+		}
+		if scope != local && scope.parent == nil {
+			return nil, 0, err
+		}
+	}
+	return nil, 0, errUnknownColumn(name, "")
+}
+
+func evaluatePredicateExpression(text string, local *outerRelationScope, session *session) (exprValue, error) {
+	return evaluateScalarResolved(text, func(name string) (exprValue, error) {
+		scope, column, err := lookupPredicateColumn(name, local)
+		if err != nil {
+			return exprValue{}, err
+		}
+		return relationColumnValue(scope.columns, column, scope.row)
+	}, session)
 }
 
 func evaluateRelationExpression(text string, columns []relationColumn, row relationRow) (exprValue, error) {
@@ -557,7 +602,7 @@ func resolveRelationColumnMatch(text string, matched []int) (int, error) {
 	case 1:
 		return matched[0], nil
 	default:
-		return 0, sqlFailure{1052, "23000", "Column '" + text + "' in field list is ambiguous"}
+		return 0, errAmbiguousColumn(text, "field list")
 	}
 }
 

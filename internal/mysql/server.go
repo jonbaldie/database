@@ -692,6 +692,10 @@ func errUnknownColumn(name, clause string) sqlFailure {
 	return sqlFailure{1054, "42S22", message}
 }
 
+func errAmbiguousColumn(name, clause string) sqlFailure {
+	return sqlFailure{1052, "23000", "Column '" + name + "' in " + clause + " is ambiguous"}
+}
+
 func errDuplicateColumn(name string) error {
 	return sqlFailure{1110, "42000", "Column '" + name + "' specified twice"}
 }
@@ -3665,7 +3669,7 @@ func compileDMLPredicate(s *relationExecutor, namespace, name string, table cata
 	}
 	predicate, err := compileRelationPredicateContext(where, columns, s.session, context, nil, nil)
 	if err != nil {
-		return nil, err
+		return nil, predicateAmbiguityInClause(err, "where clause")
 	}
 	return func(row []string) (bool, error) {
 		return predicateMatches(predicate, relationRow{values: row})
