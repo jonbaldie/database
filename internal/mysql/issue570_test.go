@@ -7,7 +7,7 @@ func TestUnrenderTimestampResultConvertsOnlyTimestampCells(t *testing.T) {
 		columns:  []string{"ts", "label"},
 		rows:     [][]string{{"2024-01-01 12:00:00", "2024-01-01 12:00:00"}},
 		nulls:    [][]bool{{false, false}},
-		metadata: []columnMetadata{{typ: mysqlTypeTimestamp}, {typ: mysqlTypeVarChar}},
+		metadata: []columnMetadata{{typ: mysqlTypeTimestamp}, {typ: mysqlTypeVarchar}},
 	}
 	unrenderTimestampResult(result, 120)
 	if result.rows[0][0] != "2024-01-01 10:00:00" {
