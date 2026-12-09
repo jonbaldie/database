@@ -1239,6 +1239,9 @@ func relationalHashKey(operand relationOperand, comparison characterType, row re
 	if err != nil || value.isNull() {
 		return "", false, err
 	}
+	if keyText, ok := numericEqualityKey(value); ok {
+		return "num:" + keyText, true, nil
+	}
 	key := value.render()
 	if value.kind == valueString {
 		key = characterComparisonKey(comparison, key)

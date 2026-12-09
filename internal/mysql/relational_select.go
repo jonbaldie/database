@@ -1076,7 +1076,18 @@ func hashJoinComparison(left, right relationOperand) (characterType, bool) {
 		comparison, found, err := relationCharacterComparisonType(left, right)
 		return comparison, found && err == nil
 	}
+	if exactNumericOperand(left) && exactNumericOperand(right) {
+		return characterType{}, true
+	}
 	return characterType{}, strings.EqualFold(left.definition.typeName, right.definition.typeName)
+}
+
+func exactNumericOperand(operand relationOperand) bool {
+	numeric, err := parseNumericType(operand.definition.typeName)
+	if err != nil {
+		return false
+	}
+	return numeric.kind == numericInteger || numeric.kind == numericDecimal
 }
 
 func parseDistinctProjection(expression string) (bool, string) {
