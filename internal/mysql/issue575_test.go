@@ -68,3 +68,37 @@ func TestCheckConstraintUsesStructuredColumn(t *testing.T) {
 		t.Fatalf("unquoted wrap changed err = %v", got)
 	}
 }
+
+func TestUnknownColumnConstructorAndUsingClause(t *testing.T) {
+	if got := errUnknownColumn("a", ""); got.Error() != "Unknown column 'a'" {
+		t.Fatalf("bare constructor = %q", got.Error())
+	}
+	if got := errUnknownColumn("b", "where clause"); got.Error() != "Unknown column 'b' in 'where clause'" {
+		t.Fatalf("claused constructor = %q", got.Error())
+	}
+	executor := ddlExecutorForTest(t)
+	for _, statement := range []string{
+		"CREATE TABLE ua (id INT PRIMARY KEY, region INT)",
+		"CREATE TABLE ub (id INT PRIMARY KEY)",
+	} {
+		if _, err := executeStatement(executor, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	source := &relationalSource{
+		tables:  []relationalTableSource{{alias: "ua"}},
+		columns: []relationColumn{{name: "id"}},
+	}
+	right := relationalTableSource{alias: "ub", columns: []relationColumn{{name: "id"}}}
+	err := source.appendTable(right, []string{"region"})
+	if got, want := errString(err), "Unknown column 'region' in 'USING clause'"; got != want {
+		t.Fatalf("using err = %q, want %q", got, want)
+	}
+	if index, err := resolveRelationColumnMatch("id", []int{2}); err != nil || index != 2 {
+		t.Fatalf("single match = %d, %v", index, err)
+	}
+	_, err = resolveRelationColumnMatch("id", []int{0, 1})
+	if !isFailureCode(err, 1052) {
+		t.Fatalf("ambiguous err = %v, want 1052", err)
+	}
+}
