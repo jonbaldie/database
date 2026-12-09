@@ -4,6 +4,8 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"github.com/jonbaldie/database/internal/queryexplanation"
 )
 
 type wrappedConnection struct{ net.Conn }
@@ -77,7 +79,7 @@ func TestRunStatementShowsOnlyExplainableStatementAsActive(t *testing.T) {
 	conversation.session = executor.session
 	query := "UPDATE items SET label = 'hopper' WHERE id = 7"
 
-	conversation.runStatement(query, func() error {
+	conversation.runStatement(query, func(*queryexplanation.RuntimeMetrics) error {
 		active, _ := conversation.control.activeQuery.Load().(string)
 		if !conversation.control.running.Load() || active != query {
 			t.Fatalf("statement during execution: running=%t query=%q", conversation.control.running.Load(), active)
@@ -94,5 +96,22 @@ func TestRunStatementShowsOnlyExplainableStatementAsActive(t *testing.T) {
 	}
 	if _, found := server.explanations.snapshot(executor.session.connectionID); found {
 		t.Fatal("finished statement kept its live explanation")
+	}
+}
+
+func TestRecordActiveExplanationGuards(t *testing.T) {
+	if recorder, finish := (&conversation{}).recordActiveExplanation("SELECT 1"); recorder != nil || finish == nil {
+		t.Fatal("sessionless conversation returned a recorder")
+	} else {
+		finish()
+	}
+	executor := newSeededExecutor(t)
+	conversation := &conversation{server: executor.server, session: executor.session}
+	for _, query := range []string{"", "SELECT id FROM missing_table"} {
+		recorder, finish := conversation.recordActiveExplanation(query)
+		if recorder != nil {
+			t.Fatalf("%q returned a recorder", query)
+		}
+		finish()
 	}
 }

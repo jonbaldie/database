@@ -320,7 +320,7 @@ func issue448PacketOK(t *testing.T, executor *queryExecutor, query string) (uint
 	client, server := net.Pipe()
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- executor.writeQueryResult(server, 0, query)
+		errCh <- executor.writeQueryResult(server, 0, query, nil)
 		_ = server.Close()
 	}()
 	defer func() { _ = client.Close() }()

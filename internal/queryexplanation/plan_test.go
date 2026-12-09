@@ -217,3 +217,42 @@ func publicKinds() []string {
 		"sort", "limit", "distinct", "set_operation", "materialize", "lock", "constraint_check", "mutation",
 	}
 }
+
+func TestPointLookupExplanation(t *testing.T) {
+	table := ordersTable()
+	table.Access = &IndexAccess{Name: "customer_idx"}
+	table.Lookup = &PointLookup{Name: "PRIMARY", Column: "id"}
+	document := PlanSelect("0.1.0", "SELECT id FROM orders WHERE id = 7", "app", Select{Table: table, AllColumns: true})
+	scan := document.Plan
+	if scan.Kind != "lookup" {
+		t.Fatalf("kind = %q, want lookup", scan.Kind)
+	}
+	if scan.Strategy == nil || scan.Strategy.Name != "unique_key_point_lookup" {
+		t.Fatalf("strategy = %#v, want unique_key_point_lookup", scan.Strategy)
+	}
+	if scan.Estimates.Rows != 1 || scan.Estimates.Cost != 1 {
+		t.Fatalf("estimates = %#v, want one row at cost 1", scan.Estimates)
+	}
+	operation, ok := scan.Operation.(lookupOperation)
+	if !ok || operation.LookupType != "point" || !operation.Unique {
+		t.Fatalf("operation = %#v, want a unique point lookup", scan.Operation)
+	}
+	foundIndex := false
+	for _, object := range scan.Objects {
+		if object.Type == "index" && object.Name == "PRIMARY" {
+			foundIndex = true
+		}
+	}
+	if !foundIndex {
+		t.Fatalf("objects = %#v, want the PRIMARY index", scan.Objects)
+	}
+	if got := scan.Summary; got != "Read the row with the requested id value through the unique key." {
+		t.Fatalf("summary = %q", got)
+	}
+	decoded := decode(t, document)
+	kinds := []string{}
+	collectKinds(decoded["plan"].(map[string]any), &kinds)
+	if len(kinds) == 0 || kinds[0] != "lookup" {
+		t.Fatalf("rendered kinds = %v, want lookup first", kinds)
+	}
+}
