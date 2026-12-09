@@ -98,3 +98,20 @@ func TestRunStatementShowsOnlyExplainableStatementAsActive(t *testing.T) {
 		t.Fatal("finished statement kept its live explanation")
 	}
 }
+
+func TestRecordActiveExplanationGuards(t *testing.T) {
+	if recorder, finish := (&conversation{}).recordActiveExplanation("SELECT 1"); recorder != nil || finish == nil {
+		t.Fatal("sessionless conversation returned a recorder")
+	} else {
+		finish()
+	}
+	executor := newSeededExecutor(t)
+	conversation := &conversation{server: executor.server, session: executor.session}
+	for _, query := range []string{"", "SELECT id FROM missing_table"} {
+		recorder, finish := conversation.recordActiveExplanation(query)
+		if recorder != nil {
+			t.Fatalf("%q returned a recorder", query)
+		}
+		finish()
+	}
+}

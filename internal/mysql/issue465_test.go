@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"encoding/json"
+	"net"
 	"testing"
 )
 
@@ -67,6 +68,10 @@ func TestExplainAnalyzeRecordsThePointLookupThatQueriesRun(t *testing.T) {
 	actual, ok := lookup["actual"].(map[string]any)
 	if !ok || actual["invocations"] != float64(1) || actual["output_rows"] != float64(1) {
 		t.Fatalf("lookup actual = %#v", lookup["actual"])
+	}
+	storage := actual["storage"].(map[string]any)
+	if storage["bytes_read"] != float64(2) {
+		t.Fatalf("lookup storage bytes_read = %#v, want 2 for row values '3' and 'c'", storage)
 	}
 	if session := executor.session; session.resources != nil {
 		t.Fatalf("analysis left statement resources on the session")
@@ -153,5 +158,51 @@ func TestLiveExplanationRecordsOperatorCounters(t *testing.T) {
 	actual, ok := lookup["actual"].(map[string]any)
 	if !ok || actual["output_rows"] != float64(1) {
 		t.Fatalf("snapshot lookup actual = %#v", lookup["actual"])
+	}
+}
+
+func TestWriteQueryResultPassesTheRecorder(t *testing.T) {
+	executor := issue465Executor(t)
+	session := executor.session
+	session.connectionID = 465
+	plan, err := executor.planExplanation("SELECT v FROM t WHERE id = 3")
+	if err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	recorder, finish := session.server.explanations.begin(session.connectionID, plan, session)
+	defer finish()
+	serverConn, clientConn := net.Pipe()
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		buffer := make([]byte, 4096)
+		for {
+			if _, err := clientConn.Read(buffer); err != nil {
+				return
+			}
+		}
+	}()
+	err = newQueryExecutor(session).writeQueryResult(serverConn, 0, "SELECT v FROM t WHERE id = 3", recorder)
+	_ = serverConn.Close()
+	<-drained
+	_ = clientConn.Close()
+	if err != nil {
+		t.Fatalf("writeQueryResult: %v", err)
+	}
+	document, ok := session.server.explanations.snapshot(session.connectionID)
+	if !ok {
+		t.Fatal("no live explanation")
+	}
+	encoded, err := renderExplanation("json", document)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	lookup := issue465Kind(issue465Operators(t, encoded.rows[0][0]), "lookup")
+	if lookup == nil {
+		t.Fatalf("snapshot has no lookup operator: %s", encoded.rows[0][0])
+	}
+	actual := lookup["actual"].(map[string]any)
+	if actual["invocations"] != float64(1) || actual["output_rows"] != float64(1) {
+		t.Fatalf("lookup actual = %#v, want one recorded point lookup", actual)
 	}
 }
