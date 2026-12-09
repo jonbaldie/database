@@ -78,8 +78,10 @@ type Process struct {
 }
 
 type processControl struct {
-	command *exec.Cmd
-	read    *sync.WaitGroup
+	command  *exec.Cmd
+	read     *sync.WaitGroup
+	done     chan struct{}
+	stopOnce sync.Once
 }
 
 type processOutput struct {
@@ -108,14 +110,17 @@ func (r Runner) Start(ctx context.Context, args ...string) (*Process, error) {
 	lines := make(chan string, 16)
 	read := new(sync.WaitGroup)
 	read.Add(2)
-	process := &Process{control: processControl{command: command, read: read}, output: processOutput{events: lines}}
+	process := &Process{control: processControl{command: command, read: read, done: make(chan struct{})}, output: processOutput{events: lines}}
 	go func() {
 		defer read.Done()
 		scanner := bufio.NewScanner(stdout)
 		for scanner.Scan() {
 			line := scanner.Text()
 			process.output.appendStdout(line)
-			lines <- line
+			select {
+			case lines <- line:
+			case <-process.control.done:
+			}
 		}
 		close(lines)
 	}()
@@ -143,9 +148,18 @@ func (p *Process) NextJSONEvent(ctx context.Context, target any) error {
 }
 
 // Wait waits for process exit and returns its observed result.
+// The pipe readers finish first. Command.Wait closes the pipes when the
+// process exits, so waiting on the command first can drop output that the
+// process already wrote. Wait signals the stdout reader to stop delivering
+// events, so a process that writes more lines than the events buffer holds
+// cannot block its reader. Event delivery ends once Wait begins. A
+// descendant that inherits the output pipes can still hold the readers
+// open after the process exits. The serve executable spawns no such
+// descendant.
 func (p *Process) Wait() Result {
-	err := p.control.command.Wait()
+	p.control.stopOnce.Do(func() { close(p.control.done) })
 	p.control.read.Wait()
+	err := p.control.command.Wait()
 	return p.output.result(p.control.command, err)
 }
 
