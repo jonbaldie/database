@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"database/sql"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -70,6 +71,60 @@ func TestIssue484UnknownHandshakeDatabaseIsLeftUnset(t *testing.T) {
 		if _, err := db.Exec(query); err != nil {
 			t.Fatalf("%q after creating the database: %v", query, err)
 		}
+	}
+}
+
+func TestIssue484InitDatabaseChecksRequestedName(t *testing.T) {
+	executor := newSeededExecutor(t)
+	executor.session.database = ""
+	accepted, peer := net.Pipe()
+	defer peer.Close()
+	conversation := &conversation{server: executor.server, connection: accepted, session: executor.session, queries: newQueryExecutor(executor.session)}
+	call := func(name string) []byte {
+		t.Helper()
+		result := make(chan []byte, 1)
+		go func() {
+			var packet []byte
+			buffer := make([]byte, 64)
+			for {
+				count, err := peer.Read(buffer)
+				if err != nil {
+					break
+				}
+				packet = append(packet, buffer[:count]...)
+				if len(packet) >= 3 {
+					length := int(packet[0]) | int(packet[1])<<8 | int(packet[2])<<16
+					if len(packet) >= 4+length {
+						break
+					}
+				}
+			}
+			result <- packet
+		}()
+		if !conversation.initDatabase(0, append([]byte{comInitDB}, name...)) {
+			t.Fatalf("initDatabase(%q) closed the conversation", name)
+		}
+		select {
+		case packet := <-result:
+			return packet
+		case <-time.After(5 * time.Second):
+			t.Fatalf("initDatabase(%q) wrote no response", name)
+		}
+		return nil
+	}
+	packet := call("missing")
+	if len(packet) < 9 || packet[4] != 0xff || !strings.Contains(string(packet), "unknown database 'missing'") {
+		t.Fatalf("initDatabase(missing) packet = %q, want an unknown database error", packet)
+	}
+	if executor.session.database != "" {
+		t.Fatalf("initDatabase(missing) set the session database to %q", executor.session.database)
+	}
+	packet = call("app")
+	if len(packet) < 5 || packet[4] != 0x00 {
+		t.Fatalf("initDatabase(app) packet = %q, want an OK packet", packet)
+	}
+	if executor.session.database != "app" {
+		t.Fatalf("initDatabase(app) set the session database to %q", executor.session.database)
 	}
 }
 

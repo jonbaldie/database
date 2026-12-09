@@ -132,9 +132,6 @@ func newSession(server *Server, authentication authenticationResult, connectionI
 // until the client selects an existing database with USE.
 func validatedInitialDatabase(server *Server, authentication authenticationResult) string {
 	name := authentication.database
-	if name == "" {
-		return name
-	}
 	auth := authenticator{config: server.config}
 	if err := auth.databaseExists(authentication.accountName, name); err != nil {
 		return ""
