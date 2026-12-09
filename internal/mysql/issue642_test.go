@@ -78,6 +78,22 @@ func TestIssue642CompileRelationOperandAmbiguousInput(t *testing.T) {
 	}
 }
 
+func TestIssue642CompileRelationOperandAmbiguousCast(t *testing.T) {
+	columns := []relationColumn{
+		{name: "cast", typeName: "INT", index: 0},
+		{name: "cast", typeName: "INT", index: 1},
+	}
+
+	got, err := compileRelationOperandContext("cast", columns, nil, nil, nil)
+	if !reflect.DeepEqual(got, relationOperand{}) {
+		t.Fatalf("operand = %#v, want zero relationOperand", got)
+	}
+	ambiguous, ok := err.(ambiguousPredicateColumn)
+	if !ok || string(ambiguous) != "cast" {
+		t.Fatalf("error = %#v, want ambiguous column 'cast'", err)
+	}
+}
+
 func TestIssue642RelationOperandValueComputedOuterScope(t *testing.T) {
 	columns := []relationColumn{{name: "local_value", typeName: "INT", index: 11}}
 	outer := &outerRelationScope{
