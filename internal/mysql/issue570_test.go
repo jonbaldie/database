@@ -101,4 +101,18 @@ func TestTimestampRenderingThroughAggregatesAndSubqueries(t *testing.T) {
 	if !equalRows(result.rows, [][]string{{"2024-01-01 10:00:00"}}) {
 		t.Fatalf("derived rows = %#v, want [[2024-01-01 10:00:00]]", result.rows)
 	}
+	result, err = executeStatement(executor, "SELECT (SELECT ts FROM ts)")
+	if err != nil {
+		t.Fatalf("scalar row select: %v", err)
+	}
+	if !equalRows(result.rows, [][]string{{"2024-01-01 10:00:00"}}) {
+		t.Fatalf("scalar row rows = %#v, want [[2024-01-01 10:00:00]]", result.rows)
+	}
+	result, err = executeStatement(executor, "WITH d AS (SELECT ts FROM ts) SELECT d1.ts, d2.ts FROM d d1, d d2")
+	if err != nil {
+		t.Fatalf("cte double reference: %v", err)
+	}
+	if !equalRows(result.rows, [][]string{{"2024-01-01 10:00:00", "2024-01-01 10:00:00"}}) {
+		t.Fatalf("cte rows = %#v, want one 10:00 pair", result.rows)
+	}
 }

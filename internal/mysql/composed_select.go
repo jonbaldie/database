@@ -497,6 +497,7 @@ func executeScalarRowResult(context *composedQueryContext, termKey, projectionTe
 		row[index] = val
 	}
 	result := &queryResult{columns: columns, rows: [][]string{row}, nulls: [][]bool{nulls}, metadata: metadata}
+	renderTimestampResult(result, contextTimeZoneOffset(context))
 	recordScalarSelect(context, termKey, result, time.Since(started))
 	return result, nil
 }
@@ -541,6 +542,14 @@ func evaluateComposedScalar(context *composedQueryContext, expression string, ou
 // from session-local presentation text to the stored UTC form, so composed
 // operators compare and pass through instants rather than rendered text.
 func unrenderTimestampResult(result *queryResult, offset int) {
+	shiftTimestampResult(result, -offset)
+}
+
+func renderTimestampResult(result *queryResult, offset int) {
+	shiftTimestampResult(result, offset)
+}
+
+func shiftTimestampResult(result *queryResult, offset int) {
 	if result == nil || offset == 0 {
 		return
 	}
@@ -553,7 +562,7 @@ func unrenderTimestampResult(result *queryResult, offset int) {
 			if resultValueIsNull(row, column, result.nulls) {
 				continue
 			}
-			if converted, err := renderTimestampFixedOffset(result.rows[row][column], -offset, int(definition.decimals)); err == nil {
+			if converted, err := renderTimestampFixedOffset(result.rows[row][column], offset, int(definition.decimals)); err == nil {
 				result.rows[row][column] = converted
 			}
 		}
@@ -2016,7 +2025,10 @@ func queryResultTable(name string, result *queryResult, offset int) (catalog.Tab
 	if err != nil {
 		return catalog.Table{}, err
 	}
-	unrenderTimestampResult(result, offset)
+	definitions := make([]columnMetadata, len(result.columns))
+	for index, column := range result.columns {
+		definitions[index] = resultColumnDefinition(column, index, result.metadata)
+	}
 	table := catalog.Table{Name: name, Columns: append([]string(nil), result.columns...), Rows: make([][]string, len(result.rows)), ColumnTypes: make([]string, len(result.columns))}
 	for index, row := range result.rows {
 		table.Rows[index] = append([]string(nil), row...)
@@ -2029,7 +2041,27 @@ func queryResultTable(name string, result *queryResult, offset int) (catalog.Tab
 	for index, column := range result.columns {
 		table.ColumnTypes[index] = metadataTypeName(resultColumnDefinition(column, index, result.metadata))
 	}
+	unrenderTimestampRows(table.Rows, definitions, offset)
 	return table, nil
+}
+
+func unrenderTimestampRows(rows [][]string, definitions []columnMetadata, offset int) {
+	if offset == 0 {
+		return
+	}
+	for column, definition := range definitions {
+		if definition.typ != mysqlTypeTimestamp {
+			continue
+		}
+		for row := range rows {
+			if rows[row][column] == storedSQLNullValue {
+				continue
+			}
+			if converted, err := renderTimestampFixedOffset(rows[row][column], -offset, int(definition.decimals)); err == nil {
+				rows[row][column] = converted
+			}
+		}
+	}
 }
 
 var composedWireTypeNames = map[byte]string{
