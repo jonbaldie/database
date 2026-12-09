@@ -71,7 +71,11 @@ func pointLookupEligible(plan *relationalSelectPlan) bool {
 	if len(plan.source.tables) != 1 || len(plan.source.joins) != 0 || plan.source.locking != nil {
 		return false
 	}
-	return !plan.hasAggregateOrWindow() && !plan.distinct && len(plan.order) == 0
+	return !plan.hasAggregateOrWindow() && !plan.distinct && !plan.hasOrderOrLimit()
+}
+
+func (plan *relationalSelectPlan) hasOrderOrLimit() bool {
+	return len(plan.order) > 0 || plan.limit.present
 }
 
 func pointLookupIndex(table catalog.Table, column string) (string, bool) {
