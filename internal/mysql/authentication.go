@@ -168,11 +168,9 @@ func (a authenticator) validate(response handshakeResponse, nonce []byte) (strin
 	if !found || !validPasswordToken(response.token, nonce, passwordHash) {
 		return "", sqlFailure{1045, "28000", "access denied"}
 	}
-	if response.database != "" {
-		if err := a.databaseExists(response.accountName, response.database); err != nil {
-			return "", err
-		}
-	}
+	// The database named at authentication is not checked here. A client
+	// may name a database that does not exist yet. newSession leaves the
+	// default unset in that case instead of refusing the connection.
 	return passwordHash, nil
 }
 

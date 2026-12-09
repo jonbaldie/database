@@ -116,13 +116,30 @@ func (c *conversation) authenticate() bool {
 }
 
 func newSession(server *Server, authentication authenticationResult, connectionID uint32) *session {
+	database := validatedInitialDatabase(server, authentication)
 	session := &session{
-		server: server, connectionID: connectionID, username: authentication.accountName, database: authentication.database,
-		initialDB:  authentication.database,
+		server: server, connectionID: connectionID, username: authentication.accountName, database: database,
+		initialDB:  database,
 		statements: map[uint32]*preparedStatement{}, prepared: preparedCounters{nextStmtID: 1},
 	}
 	session.resetSessionSettings()
 	return session
+}
+
+// validatedInitialDatabase returns the database named at authentication
+// when it exists for the account. An unknown name leaves the session with
+// no default database. Unqualified statements then fail with error 1046
+// until the client selects an existing database with USE.
+func validatedInitialDatabase(server *Server, authentication authenticationResult) string {
+	name := authentication.database
+	if name == "" {
+		return name
+	}
+	auth := authenticator{config: server.config}
+	if err := auth.databaseExists(authentication.accountName, name); err != nil {
+		return ""
+	}
+	return name
 }
 
 func (c *conversation) acceptCommand() bool {
@@ -166,10 +183,11 @@ func (c *conversation) handlers() map[byte]commandHandler {
 func (c *conversation) quit(byte, []byte) bool { return false }
 
 func (c *conversation) initDatabase(sequence byte, payload []byte) bool {
-	c.queries.useDatabase(string(payload[1:]))
-	if err := c.queries.databaseExists(c.session.database); err != nil {
+	name := string(payload[1:])
+	if err := c.queries.databaseExists(name); err != nil {
 		return c.write(sequence, mysqlError(err))
 	}
+	c.queries.useDatabase(name)
 	return c.write(sequence, okPacket())
 }
 

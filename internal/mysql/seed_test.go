@@ -27,7 +27,7 @@ func newSeededExecutorWithConfig(tb testing.TB, config Config, statements ...str
 	config.Catalog = store
 	server := newTestServer(tb, config)
 	executor := &textStatementExecutor{session: newTestSession(server, testSessionOptions{database: "app"})}
-	seedSQL(tb, executor, append([]string{"CREATE DATABASE app"}, statements...)...)
+	seedSQL(tb, executor, append([]string{"CREATE DATABASE app", "USE app"}, statements...)...)
 	return executor
 }
 
