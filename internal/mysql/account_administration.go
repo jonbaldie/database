@@ -38,7 +38,7 @@ func removeNamespaceGrants(definition *catalog.Definition, namespace string) {
 func grantsWithoutNamespace(grants []catalog.Grant, namespace string) []catalog.Grant {
 	result := grants[:0]
 	for _, grant := range grants {
-		if grant.Namespace != namespace {
+		if !catalog.SameIdentifier(grant.Namespace, namespace) {
 			result = append(result, grant)
 		}
 	}
