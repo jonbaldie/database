@@ -280,8 +280,7 @@ func validateBinaryValue(value string, definition columnMetadata) error {
 	case mysqlTypeTiny, mysqlTypeShort, mysqlTypeInt24:
 		return validateBinaryInteger(value, binaryIntegerBitSize(definition.typ), definition.flags&mysqlUnsignedFlag != 0)
 	case mysqlTypeLong:
-		_, err := strconv.ParseInt(value, 10, 32)
-		return err
+		return validateBinaryInteger(value, 32, definition.flags&mysqlUnsignedFlag != 0)
 	case mysqlTypeLongLong:
 		return validateBinaryLongLong(value, definition.flags&mysqlUnsignedFlag != 0)
 	case mysqlTypeFloat:
