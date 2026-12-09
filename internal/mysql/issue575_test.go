@@ -102,3 +102,24 @@ func TestUnknownColumnConstructorAndUsingClause(t *testing.T) {
 		t.Fatalf("ambiguous err = %v, want 1052", err)
 	}
 }
+
+func TestUnknownColumnClauseCoverageRemainder(t *testing.T) {
+	cases := []struct{ sql, want string }{
+		{"SELECT label FROM items GROUP BY nosuch", "Unknown column 'nosuch' in 'group statement'"},
+		{"SELECT label, COUNT(*) FROM items GROUP BY label HAVING nosuch > 1", "Unknown column 'nosuch' in 'having clause'"},
+		{"SELECT label FROM items ORDER BY nosuch", "Unknown column 'nosuch' in 'order clause'"},
+		{"INSERT INTO items (nosuch) VALUES (1)", "Unknown column 'nosuch' in 'field list'"},
+		{"UPDATE items SET nosuch = 1 WHERE id = 7", "Unknown column 'nosuch' in 'field list'"},
+		{"INSERT INTO items (id, label) VALUES (7, 'x') ON DUPLICATE KEY UPDATE label = VALUES(nosuch)", "Unknown column 'nosuch' in 'field list'"},
+	}
+	for _, tc := range cases {
+		executor := newPointLookupTestExecutor(t)
+		_, err := executeStatement(executor, tc.sql)
+		if !isFailureCode(err, 1054) {
+			t.Fatalf("%s: err = %v, want 1054", tc.sql, err)
+		}
+		if got := err.Error(); got != tc.want {
+			t.Fatalf("%s: err = %q, want %q", tc.sql, got, tc.want)
+		}
+	}
+}
