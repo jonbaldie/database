@@ -17,3 +17,18 @@ const InformationSchemaName = "information_schema"
 func IsInformationSchema(name string) bool {
 	return SameIdentifier(name, InformationSchemaName)
 }
+
+// reservedNamespaceNames are the system namespace names that this version
+// does not provide. Only information_schema exists.
+var reservedNamespaceNames = []string{"mysql", "performance_schema", "sys"}
+
+// IsReservedNamespace reports whether a namespace spelling names a reserved
+// system namespace other than information_schema.
+func IsReservedNamespace(name string) bool {
+	for _, reserved := range reservedNamespaceNames {
+		if SameIdentifier(name, reserved) {
+			return true
+		}
+	}
+	return false
+}

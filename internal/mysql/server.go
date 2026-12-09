@@ -1196,8 +1196,8 @@ func (s *catalogExecutor) createDatabase(query string) error {
 	if err := validateIdentifierLength(name); err != nil {
 		return err
 	}
-	if catalog.IsInformationSchema(name) {
-		return sqlFailure{1044, "42000", "information_schema is read-only"}
+	if failure := namespaceCreationFailure(name); failure != nil {
+		return failure
 	}
 	noOp := false
 	if err := s.mutateCatalog(func(definition *catalog.Definition) error {
@@ -1215,6 +1215,16 @@ func (s *catalogExecutor) createDatabase(query string) error {
 		return catalogMutationFailure(err, sqlFailure{1007, "HY000", err.Error()})
 	}
 	recordCreateDatabaseDiagnostic(s.session, name, noOp)
+	return nil
+}
+
+func namespaceCreationFailure(name string) error {
+	if catalog.IsInformationSchema(name) {
+		return sqlFailure{1044, "42000", "information_schema is read-only"}
+	}
+	if catalog.IsReservedNamespace(name) {
+		return sqlFailure{1044, "42000", fmt.Sprintf("namespace '%s' is reserved", name)}
+	}
 	return nil
 }
 
