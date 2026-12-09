@@ -123,3 +123,41 @@ func TestUnknownColumnClauseCoverageRemainder(t *testing.T) {
 		}
 	}
 }
+
+func TestUnknownColumnLegacySeams(t *testing.T) {
+	indexes := map[string]int{catalog.Key("id"): 0}
+	if _, err := parseUpsertAssignments("nosuch = 1", indexes); errString(err) != "Unknown column 'nosuch' in 'field list'" {
+		t.Fatalf("upsert assignment err = %v", err)
+	}
+	if _, _, err := upsertValuesReference("VALUES(nosuch)", indexes); errString(err) != "Unknown column 'nosuch' in 'field list'" {
+		t.Fatalf("values ref err = %v", err)
+	}
+	table := catalog.Table{Columns: []string{"id"}}
+	if _, err := rowMatcherAtOffset("nosuch = 1", table, indexes, 0); errString(err) != "Unknown column 'nosuch' in 'where clause'" {
+		t.Fatalf("row matcher err = %v", err)
+	}
+	if _, _, err := projectedColumns(table, "nosuch", indexes); errString(err) != "Unknown column 'nosuch' in 'field list'" {
+		t.Fatalf("projected columns err = %v", err)
+	}
+	view := informationSchemaView{columns: []informationSchemaColumn{{name: "x"}}}
+	if _, err := informationSchemaColumnIndex(view, "nosuch"); errString(err) != "Unknown column 'nosuch' in 'field list'" {
+		t.Fatalf("information schema err = %v", err)
+	}
+	if _, err := setOrderColumn("nosuch", []string{"a"}); errString(err) != "Unknown column 'nosuch' in 'order clause'" {
+		t.Fatalf("order column err = %v", err)
+	}
+	if _, err := setOrderColumn("9", []string{"a"}); errString(err) != "Unknown column '9' in 'order clause'" {
+		t.Fatalf("order ordinal err = %v", err)
+	}
+}
+
+func TestGroupedHavingOnDeterminedColumnReturnsRows(t *testing.T) {
+	executor := newPointLookupTestExecutor(t)
+	result, err := executeStatement(executor, "SELECT label FROM items GROUP BY label HAVING label = 'grace'")
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if len(result.rows) != 1 || result.rows[0][0] != "grace" {
+		t.Fatalf("rows = %v, want [[grace]]", result.rows)
+	}
+}
