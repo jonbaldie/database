@@ -32,8 +32,8 @@ func TestWireUnknownColumnClauseText(t *testing.T) {
 		rows.Close()
 	}
 	mysqlErr := wireError(t, err)
-	if mysqlErr.Number != 1054 || mysqlErr.Message != "Unknown column 'nosuch' in 'where clause'" {
-		t.Fatalf("wire where err = %d %q", mysqlErr.Number, mysqlErr.Message)
+	if mysqlErr.Number != 1054 || string(mysqlErr.SQLState[:]) != "42S22" || mysqlErr.Message != "Unknown column 'nosuch' in 'where clause'" {
+		t.Fatalf("wire where err = %d %s %q", mysqlErr.Number, mysqlErr.SQLState, mysqlErr.Message)
 	}
 }
 
@@ -57,8 +57,8 @@ func TestWireDuplicateColumnIsNotUnknownColumn(t *testing.T) {
 	for _, tc := range cases {
 		_, err := db.Exec(tc.query)
 		mysqlErr := wireError(t, err)
-		if mysqlErr.Number != 1110 || mysqlErr.Message != tc.message {
-			t.Fatalf("%s: wire err = %d %q, want 1110 %q", tc.query, mysqlErr.Number, mysqlErr.Message, tc.message)
+		if mysqlErr.Number != 1110 || string(mysqlErr.SQLState[:]) != "42000" || mysqlErr.Message != tc.message {
+			t.Fatalf("%s: wire err = %d %s %q, want 1110 42000 %q", tc.query, mysqlErr.Number, mysqlErr.SQLState, mysqlErr.Message, tc.message)
 		}
 	}
 }

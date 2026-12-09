@@ -693,7 +693,7 @@ func errUnknownColumn(name, clause string) sqlFailure {
 }
 
 func errDuplicateColumn(name string) error {
-	return sqlFailure{1110, "42S21", "Column '" + name + "' specified twice"}
+	return sqlFailure{1110, "42000", "Column '" + name + "' specified twice"}
 }
 
 func unknownColumnName(failure sqlFailure) string {
