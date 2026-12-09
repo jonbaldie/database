@@ -57,7 +57,7 @@ func rebuildIndexes(current *table) {
 			if uniqueKeyNullable(row, indexes) {
 				continue
 			}
-			current.uniqueIdx[indexKey][rowKey(row, current.columnIndexes(unique))] = index
+			current.uniqueIdx[indexKey][RowKey(row, current.columnIndexes(unique))] = index
 		}
 	}
 }

@@ -47,7 +47,7 @@ func (t *table) validateUniqueKeys(row []string) error {
 			continue
 		}
 		indexKey := strings.Join(unique, "\x00")
-		if _, exists := t.uniqueIdx[indexKey][rowKey(row, indexes)]; exists {
+		if _, exists := t.uniqueIdx[indexKey][RowKey(row, indexes)]; exists {
 			return errDuplicateKey
 		}
 	}
@@ -67,7 +67,7 @@ func (t *table) addUniqueIndexes(row []string, position int) {
 			continue
 		}
 		indexKey := strings.Join(unique, "\x00")
-		t.uniqueIdx[indexKey][rowKey(row, indexes)] = position
+		t.uniqueIdx[indexKey][RowKey(row, indexes)] = position
 	}
 }
 
@@ -101,7 +101,7 @@ func (t *table) deletePrimary(primary string) error {
 		indexKey := strings.Join(unique, "\x00")
 		indexes := t.columnIndexes(unique)
 		if !uniqueKeyNullable(previous, indexes) {
-			delete(t.uniqueIdx[indexKey], rowKey(previous, indexes))
+			delete(t.uniqueIdx[indexKey], RowKey(previous, indexes))
 		}
 	}
 	last := len(t.rows) - 1
@@ -113,7 +113,7 @@ func (t *table) deletePrimary(primary string) error {
 			indexKey := strings.Join(unique, "\x00")
 			indexes := t.columnIndexes(unique)
 			if !uniqueKeyNullable(moved, indexes) {
-				t.uniqueIdx[indexKey][rowKey(moved, indexes)] = position
+				t.uniqueIdx[indexKey][RowKey(moved, indexes)] = position
 			}
 		}
 	}
@@ -173,8 +173,8 @@ func (t *table) validateUniqueIndexReplacement(previous, row []string, position 
 	if uniqueKeyNullable(previous, indexes) || uniqueKeyNullable(row, indexes) {
 		return nil
 	}
-	previousKey := rowKey(previous, indexes)
-	nextKey := rowKey(row, indexes)
+	previousKey := RowKey(previous, indexes)
+	nextKey := RowKey(row, indexes)
 	if previousKey == nextKey {
 		return nil
 	}
@@ -195,8 +195,8 @@ func (t *table) replaceUniqueIndex(previous, row []string, position int, unique 
 	indexes := t.columnIndexes(unique)
 	previousNullable := uniqueKeyNullable(previous, indexes)
 	nextNullable := uniqueKeyNullable(row, indexes)
-	previousKey := rowKey(previous, indexes)
-	nextKey := rowKey(row, indexes)
+	previousKey := RowKey(previous, indexes)
+	nextKey := RowKey(row, indexes)
 	indexKey := strings.Join(unique, "\x00")
 	switch {
 	case previousNullable && nextNullable:
@@ -218,7 +218,7 @@ func (t *table) validateRow(row []string) error {
 }
 
 func (t *table) primaryKey(row []string) string {
-	return rowKey(row, t.columnIndexes(t.primary))
+	return RowKey(row, t.columnIndexes(t.primary))
 }
 
 func (t *table) columnIndexes(names []string) []int {
@@ -234,7 +234,7 @@ func (t *table) columnIndexes(names []string) []int {
 	return indexes
 }
 
-func rowKey(row []string, indexes []int) string {
+func RowKey(row []string, indexes []int) string {
 	if len(indexes) == 1 {
 		return row[indexes[0]]
 	}

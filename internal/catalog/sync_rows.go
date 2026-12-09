@@ -1,5 +1,7 @@
 package catalog
 
+import "github.com/jonbaldie/database/internal/storage"
+
 func sameRowSlice(left, right [][]string) bool {
 	if len(left) != len(right) {
 		return false
@@ -34,14 +36,7 @@ func columnPositions(table Table, names []string) []int {
 }
 
 func rowKey(row []string, indexes []int) string {
-	if len(indexes) == 1 {
-		return row[indexes[0]]
-	}
-	parts := make([]string, len(indexes))
-	for number, index := range indexes {
-		parts[number] = row[index]
-	}
-	return stringsJoin(parts)
+	return storage.RowKey(row, indexes)
 }
 
 func rowEqual(left, right []string) bool {
@@ -54,24 +49,6 @@ func rowEqual(left, right []string) bool {
 		}
 	}
 	return true
-}
-
-func stringsJoin(parts []string) string {
-	if len(parts) == 0 {
-		return ""
-	}
-	size := 0
-	for _, part := range parts {
-		size += len(part) + 1
-	}
-	buffer := make([]byte, 0, size)
-	for index, part := range parts {
-		if index > 0 {
-			buffer = append(buffer, 0)
-		}
-		buffer = append(buffer, part...)
-	}
-	return string(buffer)
 }
 
 func (s *Store) syncRowsLocked(previous, next Definition) error {
