@@ -3971,6 +3971,9 @@ func tableMetadata(namespace, tableName string, table catalog.Table, selected []
 			if temporal, err := parseTemporalType(typeName); err == nil && temporal.kind != temporalNone {
 				definition.decimals = byte(temporal.precision)
 			}
+			if numeric, err := parseNumericType(typeName); err == nil && numeric.kind == numericDecimal {
+				definition.decimals = byte(numeric.scale)
+			}
 			if strings.HasSuffix(strings.ToUpper(strings.TrimSpace(typeName)), " UNSIGNED") {
 				definition.flags |= mysqlUnsignedFlag
 			}
