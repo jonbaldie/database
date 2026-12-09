@@ -1050,7 +1050,7 @@ func inComparisonCharacterType(metadata columnMetadata, operand relationOperand)
 
 func outerRelationValue(name string, outer *outerRelationScope) (exprValue, error) {
 	if outer == nil {
-		return exprValue{}, sqlFailure{1054, "42S22", "Unknown column '" + name + "'"}
+		return exprValue{}, errUnknownColumn(name, "")
 	}
 	index, err := resolveRelationColumn(name, outer.columns)
 	if err != nil {
@@ -1924,7 +1924,7 @@ func setOrderColumn(expression string, columns []string) (int, error) {
 		if ordinal > 0 && ordinal <= len(columns) {
 			return ordinal - 1, nil
 		}
-		return 0, sqlFailure{1054, "42S22", "Unknown column '" + expression + "' in 'order clause'"}
+		return 0, errUnknownColumn(expression, "order clause")
 	}
 	found := -1
 	for index, name := range columns {
@@ -1936,7 +1936,7 @@ func setOrderColumn(expression string, columns []string) (int, error) {
 		}
 	}
 	if found < 0 {
-		return 0, sqlFailure{1054, "42S22", "Unknown column '" + expression + "' in 'order clause'"}
+		return 0, errUnknownColumn(expression, "order clause")
 	}
 	return found, nil
 }

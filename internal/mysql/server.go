@@ -2042,7 +2042,7 @@ func parseUpsertAssignments(text string, indexes map[string]int) ([]upsertAssign
 		}
 		index, found := indexes[catalog.Key(column)]
 		if !found || seen[index] {
-			return nil, sqlFailure{1054, "42S22", "unknown or duplicate column '" + column + "'"}
+			return nil, errUnknownColumn(column, "field list")
 		}
 		candidate, valuesReference, err := upsertValuesReference(raw, indexes)
 		if err != nil {
@@ -2094,7 +2094,7 @@ func upsertValuesReference(raw string, indexes map[string]int) (int, bool, error
 	}
 	index, found := indexes[catalog.Key(column)]
 	if !found {
-		return 0, false, sqlFailure{1054, "42S22", "unknown column '" + column + "'"}
+		return 0, false, errUnknownColumn(column, "field list")
 	}
 	return index, true, nil
 }
@@ -2629,7 +2629,7 @@ func insertColumnIndexes(table catalog.Table, columns []string) ([]int, error) {
 	for index, column := range columns {
 		columnIndex, found := indexes[catalog.Key(column)]
 		if !found || seen[columnIndex] {
-			return nil, sqlFailure{1054, "42S22", "unknown or duplicate column '" + column + "'"}
+			return nil, errUnknownColumn(column, "field list")
 		}
 		seen[columnIndex], result[index] = true, columnIndex
 	}
@@ -3084,7 +3084,7 @@ func assignmentValues(value string, indexes map[string]int) ([]updateAssignment,
 		}
 		index, found := indexes[catalog.Key(column)]
 		if !found || seen[index] {
-			return nil, sqlFailure{1054, "42S22", "unknown or duplicate column '" + column + "'"}
+			return nil, errUnknownColumn(column, "field list")
 		}
 		seen[index] = true
 		updates = append(updates, updateAssignment{column: index, value: strings.TrimSpace(rawValue)})
@@ -3677,7 +3677,7 @@ func rowMatcherAtOffset(where string, table catalog.Table, indexes map[string]in
 	}
 	index, found := indexes[catalog.Key(column)]
 	if !found {
-		return nil, sqlFailure{1054, "42S22", "unknown column '" + column + "'"}
+		return nil, errUnknownColumn(column, "where clause")
 	}
 	if isSQLNullLiteral(value) {
 		return func([]string) bool { return false }, nil
@@ -3912,7 +3912,7 @@ func projectedColumns(table catalog.Table, projection string, indexes map[string
 		}
 		index, found := indexes[catalog.Key(column)]
 		if !found {
-			return nil, nil, sqlFailure{1054, "42S22", "unknown column '" + column + "'"}
+			return nil, nil, errUnknownColumn(column, "field list")
 		}
 		selected = append(selected, index)
 		columns = append(columns, table.Columns[index])
@@ -4197,7 +4197,7 @@ func informationSchemaColumnIndex(view informationSchemaView, item string) (int,
 			return index, nil
 		}
 	}
-	return 0, sqlFailure{1054, "42S22", "unknown information_schema column '" + name + "'"}
+	return 0, errUnknownColumn(name, "field list")
 }
 
 func projectInformationSchemaRows(view informationSchemaView, projection []int, rows [][]metadataValue) *queryResult {
