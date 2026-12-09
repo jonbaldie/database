@@ -778,7 +778,17 @@ func distinctRowKey(row relationalResultRow, projections []relationalProjection,
 }
 
 func distinctValueKey(row relationalResultRow, index int, value string, projections []relationalProjection, columns []relationColumn) string {
-	if index >= len(row.projections) || row.projections[index].kind != valueString {
+	if index >= len(row.projections) {
+		return value
+	}
+	if key, ok := numericTextEqualityKey(row.projections[index].kind, value); ok {
+		return key
+	}
+	return distinctStringValueKey(row, index, value, projections, columns)
+}
+
+func distinctStringValueKey(row relationalResultRow, index int, value string, projections []relationalProjection, columns []relationColumn) string {
+	if row.projections[index].kind != valueString {
 		return value
 	}
 	if row.projections[index].binary {
