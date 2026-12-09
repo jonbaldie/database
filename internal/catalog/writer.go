@@ -126,12 +126,6 @@ func applyWriteRequests(batch []*writeRequest, staged Definition, revision uint6
 }
 
 func (s *Store) commitWriteBatch(previous, staged Definition, baseRevision uint64) error {
-	s.mu.Lock()
-	moved := s.revision != baseRevision
-	s.mu.Unlock()
-	if moved {
-		return ErrRevisionConflict
-	}
 	refreshOrderedIndexCaches(previous, &staged)
 	if err := validatePublishedDefinition(s, previous, staged); err != nil {
 		return err

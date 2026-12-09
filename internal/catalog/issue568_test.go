@@ -30,4 +30,22 @@ func TestCommitWriteBatchRefusesStaleBase(t *testing.T) {
 	if _, found := store.Account("stagedacct"); found {
 		t.Fatal("staged account published over a moved base")
 	}
+
+	bumping := &writeRequest{
+		result: make(chan error, 1),
+		apply: func(base Definition) (Definition, error) {
+			store.mu.Lock()
+			store.revision++
+			store.mu.Unlock()
+			base.Accounts["batchacct"] = Account{Name: "batchacct", PasswordHash: "hash"}
+			return base, nil
+		},
+	}
+	store.publishWriteBatch([]*writeRequest{bumping})
+	if err := <-bumping.result; !errors.Is(err, ErrRevisionConflict) {
+		t.Fatalf("batch publish over moved base err = %v, want ErrRevisionConflict", err)
+	}
+	if _, found := store.Account("batchacct"); found {
+		t.Fatal("batch account published over a moved base")
+	}
 }
