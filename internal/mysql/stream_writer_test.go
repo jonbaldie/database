@@ -705,9 +705,6 @@ func TestPacketContinuationRoundTrip(t *testing.T) {
 				t.Fatalf("start=%d size=%d: WritePacket: %v", start, size, err)
 			}
 			frames := (size + maximumPacketFrame) / maximumPacketFrame
-			if size%maximumPacketFrame == 0 {
-				frames++
-			}
 			wantSequence := start + byte(frames-1)
 			sequence, got, err := readPacket(&wire, int64(size))
 			if err != nil {
