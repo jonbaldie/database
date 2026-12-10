@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.23] - 2026-12-09
+
+### Fixed
+
+- Accepted valid multi-frame packets longer than 16 MiB.
+- Rejected the reserved namespace names `mysql`, `performance_schema`, and `sys` on `CREATE DATABASE`.
+- Left the session database unset when the handshake names an unknown database. The connection is no longer refused.
+- Passed the query operator recorder through execution. `EXPLAIN ANALYZE` and live explanations now report the point lookup that ran.
+- Removed namespace grants with the identifier rule. `DROP DATABASE` now clears grants even when the case differs.
+- Kept point lookups out of limited selects. `LIMIT` and `OFFSET` now apply.
+- Encoded unsigned `LONG` results in the binary protocol, including streamed result validation.
+- Required the observation right for `EXPLAIN FOR CONNECTION` reads.
+- Reported the `DECIMAL` scale in column metadata.
+- Routed every unknown-column error through one constructor. Errors now carry the correct clause text and error numbers. Unknown window errors use 3579.
+- Reported duplicate columns with error 1110 instead of the unknown-column error.
+- Reported ambiguous `WHERE` and `ON` columns with error 1052 and the correct clause text.
+- Grouped and joined mixed `INT` and `DECIMAL` values by equality across `GROUP BY`, `DISTINCT`, hash joins, ordering, and set operations.
+- Rendered `TIMESTAMP` values in the session time zone through aggregates, subqueries, and composed results, with one conversion in each direction.
+- Used one length-prefixed row key for composite primary keys in catalog and storage.
+- Refused stale batched catalog publishes that would overwrite newer committed state.
+
 ### Fixed
 
 - Reported the first newly generated `AUTO_INCREMENT` value as the OK-packet last insert ID for `INSERT`, `INSERT ... SELECT`, and `REPLACE` statements, through text and prepared execution. Statements that generate no value report zero. An explicit zero is stored and reported as zero.
