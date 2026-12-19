@@ -1,0 +1,58 @@
+Database development image
+Verified Git tree 8e291d2096f25e124acb9326d55cd40d20c0d9f2
+
+Original image, selected failures
+./scripts/validate-query-explanation-schema.sh: 4: npx: not found
+Use pinned TLC 1.7.4 from verify-wal-atomicity, or set TLA2TOOLS.
+    messgo_test.go:19: read /workspace/.github/workflows/ci.yml: open /workspace/.github/workflows/ci.yml: no such file or directory
+    messgo_test.go:62: read /workspace/.github/workflows/security.yml: open /workspace/.github/workflows/security.yml: no such file or directory
+    messgo_test.go:94: read /workspace/.github/workflows/goreportcard.yml: open /workspace/.github/workflows/goreportcard.yml: no such file or directory
+
+Updated image, selected output
+$ docker build -f dev.Dockerfile -t database-dev:verified-1219 .
+#16 writing image sha256:08514bb6422a6cc29ad0e12838d78af4955af84a9c8c156a60540f6a351e4b31 done
+#16 naming to docker.io/library/database-dev:verified-1219 0.0s done
+#16 DONE 0.6s
+Exit status 0
+$ docker run --rm --cpus 2 database-dev:verified-1219 ./scripts/verify-dev.sh
+{"schema":"database.version/v1","product_version":"0.2.22","build_identity":"local","platform":"linux/arm64","go_version":"go1.26.12","data_compatibility":"0.1.x","backup_compatibility":"0.1.x","mysql_application_compatibility_profile":"0.1"}
+fad53817ab27f14d1e1c3731aa9dc3272c10ec8ba00ba267cb6b26946d982724  /workspace/bin/database
+--- PASS: TestExecutableVersionAndLifecycleArePublic (0.28s)
+--- PASS: TestMySQLClientCanAuthenticatePersistAndResetSession (0.56s)
+--- PASS: TestDiagnosticsHTTPContractIsObservableEndToEnd (0.16s)
+ok  	github.com/jonbaldie/database/test/blackbox	1.011s
+docs/query-explanation/examples/plan.json valid
+docs/query-explanation/examples/analyze.json valid
+docs/query-explanation/examples/snapshot.json valid
+docs/query-explanation/examples/write.json valid
+Model exit: 0; real-code check exit: 0
+go test -race ./...
+ok  	github.com/jonbaldie/database/scripts/performance	3.804s
+ok  	github.com/jonbaldie/database/test/blackbox	42.748s
+ok  	github.com/jonbaldie/database/test/qualitygate	2.812s
+No vulnerabilities found.
+Exit status 0
+
+Additional dev checks
+uid=1000(dev) gid=1000(dev) groups=1000(dev)
+Ran 5 tests in 18.068s
+OK
+Initialization and upgrade models and source probes passed; seven broken models and seven source mutations were caught.
+Shutdown polling model, source probe, two broken models, and two source mutations passed.
+Shutdown latch model, source, and negative controls passed.
+Lifecycle model and source checks passed; all five broken models and six source mutations were caught.
+PASS: A+
+Exit status 0
+
+Cancellation and oversized packet tests, 50 runs each with the race detector
+ok  	github.com/jonbaldie/database/test/blackbox	33.551s
+Exit status 0
+
+Mutation checks in the Git checkout
+The mutation score is 95.00% (19 killed, 0 escaped, 0 errored, 1 not covered, 0 skipped, 20 total)
+The covered-code mutation score is 100.00%
+Exit status 0
+
+Release image
+{"schema":"database.version/v1","product_version":"0.2.22","build_identity":"release","platform":"linux/arm64","go_version":"go1.26.12","data_compatibility":"0.1.x","backup_compatibility":"0.1.x","mysql_application_compatibility_profile":"0.1"}
+Exit status 0
