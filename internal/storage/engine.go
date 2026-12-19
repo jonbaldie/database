@@ -66,32 +66,70 @@ func Open(directory string) (*Engine, error) {
 	if err := os.MkdirAll(filepath.Join(directory, "rows"), 0o755); err != nil {
 		return nil, err
 	}
+	engine, truncateOffset, needsTruncate, err := loadEngineState(directory)
+	if err != nil {
+		return nil, err
+	}
+	file, err := openWALFile(engine.directory, truncateOffset, needsTruncate)
+	if err != nil {
+		return nil, err
+	}
+	engine.wal = file
+	return engine, nil
+}
+
+// Verify validates durable row state in directory without modifying files on disk.
+func Verify(directory string) error {
+	_, _, _, err := loadEngineState(directory)
+	return err
+}
+
+func loadEngineState(directory string) (*Engine, int64, bool, error) {
 	engine := &Engine{directory: directory, tables: map[string]*table{}}
 	if err := engine.loadMeta(); err != nil {
-		return nil, err
+		return nil, 0, false, err
 	}
-	loaded, err := engine.loadGlobalCheckpoint()
+	if err := engine.loadCheckpoints(); err != nil {
+		return nil, 0, false, err
+	}
+	truncateOffset, needsTruncate, err := engine.replayWAL()
+	if err != nil {
+		return nil, 0, false, err
+	}
+	return engine, truncateOffset, needsTruncate, nil
+}
+
+func (e *Engine) loadCheckpoints() error {
+	loaded, err := e.loadGlobalCheckpoint()
+	if err != nil || loaded {
+		return err
+	}
+	return e.loadLegacyCheckpoints()
+}
+
+func openWALFile(directory string, truncateOffset int64, needsTruncate bool) (*os.File, error) {
+	file, err := os.OpenFile(rowsWalPath(directory), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if !loaded {
-		if err := engine.loadLegacyCheckpoints(); err != nil {
+	if needsTruncate {
+		if err := truncateWALFile(file, truncateOffset); err != nil {
+			_ = file.Close()
 			return nil, err
 		}
-	}
-	if err := engine.replayWAL(); err != nil {
-		return nil, err
-	}
-	file, err := os.OpenFile(rowsWalPath(engine.directory), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
 	}
 	if _, err := file.Seek(0, ioSeekEnd); err != nil {
 		_ = file.Close()
 		return nil, err
 	}
-	engine.wal = file
-	return engine, nil
+	return file, nil
+}
+
+func truncateWALFile(file *os.File, size int64) error {
+	if err := file.Truncate(size); err != nil {
+		return err
+	}
+	return file.Sync()
 }
 
 // Close releases the WAL file handle.

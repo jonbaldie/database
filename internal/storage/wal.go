@@ -11,7 +11,18 @@ import (
 
 var walFileMagic = []byte("DBWAL001")
 
-const walHeaderSize = int64(16)
+const (
+	walHeaderSize       = int64(16)
+	walRecordHeaderSize = 8
+)
+
+type walRecordStatus int
+
+const (
+	walRecordOK walRecordStatus = iota
+	walRecordEOF
+	walRecordTornTail
+)
 
 type walOperation struct {
 	kind      byte
@@ -24,48 +35,48 @@ type pendingWALTransaction struct {
 	operations []walOperation
 }
 
-func (e *Engine) replayWAL() error {
+func (e *Engine) replayWAL() (int64, bool, error) {
 	if e.closed {
-		return errClosed
+		return 0, false, errClosed
 	}
 	file, err := os.Open(rowsWalPath(e.directory))
 	if errorsIsNotExist(err) {
 		if e.checkpoint.loaded {
-			return fmt.Errorf("WAL is missing after checkpoint")
+			return 0, false, fmt.Errorf("WAL is missing after checkpoint")
 		}
 		e.walGeneration = 0
 		e.walHeaderSize = 0
-		return nil
+		return 0, false, nil
 	}
 	if err != nil {
-		return err
+		return 0, false, err
 	}
 	defer file.Close()
 	return e.replayWALFile(file)
 }
 
-func (e *Engine) replayWALFile(file *os.File) error {
+func (e *Engine) replayWALFile(file *os.File) (int64, bool, error) {
 	generation, headerSize, err := inspectWALHeader(file)
 	if err != nil {
-		return err
+		return 0, false, err
 	}
 	e.walGeneration = generation
 	e.walHeaderSize = headerSize
 	start, err := e.walReplayStart(generation, headerSize)
 	if err != nil {
-		return err
+		return 0, false, err
 	}
 	info, err := file.Stat()
 	if err != nil {
-		return err
+		return 0, false, err
 	}
 	if start < headerSize || start > info.Size() {
-		return fmt.Errorf("checkpoint WAL offset %d is outside WAL size %d", start, info.Size())
+		return 0, false, fmt.Errorf("checkpoint WAL offset %d is outside WAL size %d", start, info.Size())
 	}
 	if _, err := file.Seek(start, io.SeekStart); err != nil {
-		return err
+		return 0, false, err
 	}
-	return e.replayWALRecords(file)
+	return e.replayWALRecords(file, start, info.Size())
 }
 
 func (e *Engine) walReplayStart(generation uint64, headerSize int64) (int64, error) {
@@ -85,35 +96,47 @@ func (e *Engine) walReplayStart(generation uint64, headerSize int64) (int64, err
 	}
 }
 
-func (e *Engine) replayWALRecords(file *os.File) error {
+func (e *Engine) replayWALRecords(file *os.File, start, fileSize int64) (int64, bool, error) {
 	var pending *pendingWALTransaction
+	offset := start
+	committedEnd := start
 	for {
-		record, done, err := readWALRecord(file)
-		if done {
-			return nil
-		}
+		record, consumed, status, err := readWALRecord(file, offset, fileSize-offset)
 		if err != nil {
-			return err
+			return 0, false, err
 		}
-		kind, namespace, name, row, err := decodePayload(record)
+		if status == walRecordTornTail {
+			return committedEnd, true, nil
+		}
+		if status == walRecordEOF {
+			return committedEnd, pending != nil, nil
+		}
+		offset += consumed
+		pending, err = e.applyWALRecord(pending, record)
 		if err != nil {
-			return err
+			return 0, false, err
 		}
-		switch kind {
-		case walBegin:
-			pending = &pendingWALTransaction{}
-		case walCommit:
-			err = pending.commit(e)
-			pending = nil
-		case walInsert, walUpdate, walClear, walDelete:
-			operation := walOperation{kind: kind, namespace: namespace, table: name, row: row}
-			err = pending.replayOperation(e, operation)
-		default:
-			return fmt.Errorf("unknown WAL record kind %d", kind)
+		if pending == nil {
+			committedEnd = offset
 		}
-		if err != nil {
-			return err
-		}
+	}
+}
+
+func (e *Engine) applyWALRecord(pending *pendingWALTransaction, record []byte) (*pendingWALTransaction, error) {
+	kind, namespace, name, row, err := decodePayload(record)
+	if err != nil {
+		return nil, err
+	}
+	switch kind {
+	case walBegin:
+		return &pendingWALTransaction{}, nil
+	case walCommit:
+		return nil, pending.commit(e)
+	case walInsert, walUpdate, walClear, walDelete:
+		operation := walOperation{kind: kind, namespace: namespace, table: name, row: row}
+		return pending, pending.replayOperation(e, operation)
+	default:
+		return nil, fmt.Errorf("unknown WAL record kind %d", kind)
 	}
 }
 
@@ -171,26 +194,172 @@ func writeWALHeader(file *os.File, generation uint64) error {
 	return binary.Write(file, binary.LittleEndian, generation)
 }
 
-func readWALRecord(file *os.File) ([]byte, bool, error) {
-	var length uint32
-	if err := binary.Read(file, binary.LittleEndian, &length); err != nil {
-		if err == io.EOF {
-			return nil, true, nil
-		}
-		return nil, false, err
+func readWALRecord(file *os.File, recordOffset, remaining int64) ([]byte, int64, walRecordStatus, error) {
+	if remaining <= 0 {
+		return nil, 0, walRecordEOF, nil
 	}
-	var checksum uint32
-	if err := binary.Read(file, binary.LittleEndian, &checksum); err != nil {
-		return nil, false, err
+	if remaining < walRecordHeaderSize {
+		return nil, 0, walRecordTornTail, nil
+	}
+	var header [walRecordHeaderSize]byte
+	if _, err := io.ReadFull(file, header[:]); err != nil {
+		return nil, 0, walRecordEOF, err
+	}
+	length := binary.LittleEndian.Uint32(header[0:4])
+	checksum := binary.LittleEndian.Uint32(header[4:8])
+	payloadSize := int64(length)
+	if payloadSize > remaining-walRecordHeaderSize {
+		return handleShortWALPayload(file, recordOffset+walRecordHeaderSize, remaining-walRecordHeaderSize)
+	}
+	if payloadSize == 0 {
+		return handleZeroLengthWALRecord(file, checksum, remaining-walRecordHeaderSize)
+	}
+	return readWALPayload(file, payloadSize, checksum, remaining-walRecordHeaderSize)
+}
+
+func handleShortWALPayload(file *os.File, tailStart, trailing int64) ([]byte, int64, walRecordStatus, error) {
+	hasValid, err := walTailHasValidRecord(file, tailStart, trailing)
+	if err != nil {
+		return nil, 0, walRecordEOF, err
+	}
+	if hasValid {
+		return nil, 0, walRecordEOF, fmt.Errorf("corrupt WAL record before valid WAL data")
+	}
+	return nil, 0, walRecordTornTail, nil
+}
+
+const walRecoveryScanChunk = 64 * 1024
+
+func walTailHasValidRecord(file *os.File, startOffset, remaining int64) (bool, error) {
+	end := startOffset + remaining
+	buffer := make([]byte, walRecoveryScanChunk+walRecordHeaderSize+1)
+	for chunkStart := startOffset; chunkStart+walRecordHeaderSize < end; chunkStart += walRecoveryScanChunk {
+		readSize := min(int64(len(buffer)), end-chunkStart)
+		if _, err := io.ReadFull(io.NewSectionReader(file, chunkStart, readSize), buffer[:readSize]); err != nil {
+			return false, err
+		}
+		scanLimit := min(int64(walRecoveryScanChunk), readSize-walRecordHeaderSize)
+		for i := int64(0); i < scanLimit; i++ {
+			found, err := validWALRecordInFile(file, chunkStart+i, end, buffer[i:readSize])
+			if err != nil {
+				return false, err
+			}
+			if found {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func validWALRecordInFile(file *os.File, offset, end int64, available []byte) (bool, error) {
+	length := binary.LittleEndian.Uint32(available[0:4])
+	payloadStart := offset + walRecordHeaderSize
+	if length == 0 || payloadStart+int64(length) > end || !validWALPayloadLead(available[walRecordHeaderSize]) {
+		return false, nil
+	}
+	checksum := binary.LittleEndian.Uint32(available[4:8])
+	if int64(walRecordHeaderSize)+int64(length) <= int64(len(available)) {
+		payload := available[walRecordHeaderSize : walRecordHeaderSize+int(length)]
+		return validWALPayloadBytes(payload, checksum), nil
+	}
+	return validWALPayloadSection(file, payloadStart, int64(length), checksum)
+}
+
+func validWALPayloadBytes(payload []byte, checksum uint32) bool {
+	if crc32.ChecksumIEEE(payload) != checksum {
+		return false
+	}
+	_, _, _, _, err := decodePayload(payload)
+	return err == nil
+}
+
+func validWALPayloadSection(file *os.File, start, length int64, checksum uint32) (bool, error) {
+	hasher := crc32.NewIEEE()
+	if _, err := io.Copy(hasher, io.NewSectionReader(file, start, length)); err != nil {
+		return false, err
+	}
+	if hasher.Sum32() != checksum {
+		return false, nil
 	}
 	payload := make([]byte, length)
+	if _, err := io.ReadFull(io.NewSectionReader(file, start, length), payload); err != nil {
+		return false, err
+	}
+	_, _, _, _, err := decodePayload(payload)
+	return err == nil, nil
+}
+
+func bytesContainValidWALRecord(data []byte) bool {
+	limit := len(data) - walRecordHeaderSize
+	for offset := 0; offset < limit; offset++ {
+		if validWALRecordAt(data, offset) {
+			return true
+		}
+	}
+	return false
+}
+
+func validWALRecordAt(data []byte, offset int) bool {
+	length := binary.LittleEndian.Uint32(data[offset : offset+4])
+	if length == 0 || int64(offset)+walRecordHeaderSize+int64(length) > int64(len(data)) {
+		return false
+	}
+	payload := data[offset+walRecordHeaderSize : offset+walRecordHeaderSize+int(length)]
+	if !validWALPayloadLead(payload[0]) {
+		return false
+	}
+	return validWALPayloadBytes(payload, binary.LittleEndian.Uint32(data[offset+4:offset+8]))
+}
+
+func validWALPayloadLead(lead byte) bool {
+	switch lead {
+	case walPayloadMagic, walInsert, walUpdate, walClear, walDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+func handleZeroLengthWALRecord(file *os.File, checksum uint32, trailing int64) ([]byte, int64, walRecordStatus, error) {
+	if checksum == 0 && trailingZeroTail(file, trailing) {
+		return nil, 0, walRecordTornTail, nil
+	}
+	return nil, 0, walRecordEOF, io.ErrUnexpectedEOF
+}
+
+func trailingZeroTail(file *os.File, remaining int64) bool {
+	buffer := make([]byte, 4096)
+	for remaining > 0 {
+		chunk := int64(len(buffer))
+		if remaining < chunk {
+			chunk = remaining
+		}
+		if _, err := io.ReadFull(file, buffer[:chunk]); err != nil {
+			return false
+		}
+		for _, value := range buffer[:chunk] {
+			if value != 0 {
+				return false
+			}
+		}
+		remaining -= chunk
+	}
+	return true
+}
+
+func readWALPayload(file *os.File, payloadSize int64, checksum uint32, maxPayload int64) ([]byte, int64, walRecordStatus, error) {
+	payload := make([]byte, payloadSize)
 	if _, err := io.ReadFull(file, payload); err != nil {
-		return nil, false, err
+		return nil, 0, walRecordEOF, err
 	}
 	if crc32.ChecksumIEEE(payload) != checksum {
-		return nil, false, io.ErrUnexpectedEOF
+		if payloadSize == maxPayload && !bytesContainValidWALRecord(payload) {
+			return nil, 0, walRecordTornTail, nil
+		}
+		return nil, 0, walRecordEOF, fmt.Errorf("corrupt WAL record checksum")
 	}
-	return payload, false, nil
+	return payload, walRecordHeaderSize + payloadSize, walRecordOK, nil
 }
 
 func (e *Engine) applyWALOperation(operation walOperation) error {
