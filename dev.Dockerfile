@@ -4,21 +4,28 @@ FROM golang:1.26.12-bookworm AS toolchain
 
 FROM node:22-bookworm-slim AS node
 
+FROM eclipse-temurin:17-jre-jammy AS jre
+
 FROM debian:bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
     ca-certificates \
     curl \
-    default-jre-headless \
     gcc \
     git \
     libc6-dev \
+    libfontconfig1 \
+    libstdc++6 \
     make \
     perl \
     procps \
     python3 \
+    zlib1g \
     && rm -rf /var/lib/apt/lists/*
+
+ENV JAVA_HOME=/opt/java/openjdk
+COPY --from=jre /opt/java/openjdk ${JAVA_HOME}
 
 COPY --from=node /usr/local/bin/node /usr/local/bin/
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
@@ -27,7 +34,7 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 
 COPY --from=toolchain /usr/local/go /usr/local/go
 ENV GOTOOLCHAIN=local GOPATH=/go
-ENV PATH="${GOPATH}/bin:/usr/local/go/bin:${PATH}"
+ENV PATH="${GOPATH}/bin:/usr/local/go/bin:${JAVA_HOME}/bin:${PATH}"
 
 ENV TLA2TOOLS=/opt/tla2tools.jar
 ADD --chmod=0644 --checksum=sha256:936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 \
