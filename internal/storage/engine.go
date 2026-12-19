@@ -20,6 +20,7 @@ type Engine struct {
 	wal                    *os.File
 	walGeneration          uint64
 	walHeaderSize          int64
+	walReplay              walReplayResult
 	commitsSinceCheckpoint int
 	checkpoint             checkpointState
 	checkpointHook         func(checkpointPhase) error
@@ -66,11 +67,11 @@ func Open(directory string) (*Engine, error) {
 	if err := os.MkdirAll(filepath.Join(directory, "rows"), 0o755); err != nil {
 		return nil, err
 	}
-	engine, truncateOffset, needsTruncate, err := loadEngineState(directory)
+	engine, err := loadEngineState(directory)
 	if err != nil {
 		return nil, err
 	}
-	file, err := openWALFile(engine.directory, truncateOffset, needsTruncate)
+	file, err := openWALFile(engine.directory, engine.walReplay)
 	if err != nil {
 		return nil, err
 	}
@@ -80,23 +81,22 @@ func Open(directory string) (*Engine, error) {
 
 // Verify validates durable row state in directory without modifying files on disk.
 func Verify(directory string) error {
-	_, _, _, err := loadEngineState(directory)
+	_, err := loadEngineState(directory)
 	return err
 }
 
-func loadEngineState(directory string) (*Engine, int64, bool, error) {
+func loadEngineState(directory string) (*Engine, error) {
 	engine := &Engine{directory: directory, tables: map[string]*table{}}
 	if err := engine.loadMeta(); err != nil {
-		return nil, 0, false, err
+		return nil, err
 	}
 	if err := engine.loadCheckpoints(); err != nil {
-		return nil, 0, false, err
+		return nil, err
 	}
-	truncateOffset, needsTruncate, err := engine.replayWAL()
-	if err != nil {
-		return nil, 0, false, err
+	if err := engine.replayWAL(); err != nil {
+		return nil, err
 	}
-	return engine, truncateOffset, needsTruncate, nil
+	return engine, nil
 }
 
 func (e *Engine) loadCheckpoints() error {
@@ -107,13 +107,13 @@ func (e *Engine) loadCheckpoints() error {
 	return e.loadLegacyCheckpoints()
 }
 
-func openWALFile(directory string, truncateOffset int64, needsTruncate bool) (*os.File, error) {
+func openWALFile(directory string, replay walReplayResult) (*os.File, error) {
 	file, err := os.OpenFile(rowsWalPath(directory), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if needsTruncate {
-		if err := truncateWALFile(file, truncateOffset); err != nil {
+	if replay.needsTruncate {
+		if err := truncateWALFile(file, replay.truncateOffset); err != nil {
 			_ = file.Close()
 			return nil, err
 		}

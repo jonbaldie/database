@@ -289,9 +289,9 @@ func writeWALRecord(file *os.File, kind byte, namespace, table string, row []str
 func frameWALPayload(payload []byte) []byte {
 	checksum := crc32.ChecksumIEEE(payload)
 	frame := make([]byte, walRecordHeaderSize+len(payload))
-	binary.LittleEndian.PutUint32(frame[0:4], uint32(len(payload)))
-	binary.LittleEndian.PutUint32(frame[4:8], checksum)
-	copy(frame[8:], payload)
+	binary.LittleEndian.PutUint32(frame, uint32(len(payload)))
+	binary.LittleEndian.PutUint32(frame[4:], checksum)
+	copy(frame[walRecordHeaderSize:], payload)
 	return frame
 }
 

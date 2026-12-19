@@ -90,6 +90,7 @@ func TestIssue649TornWALTailRecoversAndTruncates(t *testing.T) {
 	copy(partialPayload[8:], validPayload[:len(validPayload)/2])
 
 	cases := map[string][]byte{
+		"one_byte_tail":        {0x01},
 		"short_length":         {0x01, 0x02, 0x03},
 		"short_checksum":       {0x10, 0x00, 0x00, 0x00, 0xaa, 0xbb},
 		"short_payload":        partialPayload,
@@ -251,6 +252,112 @@ func TestIssue649DamagedLegacyRecordLengthBeforeValidRecordFailsWithoutTruncatin
 				t.Fatalf("Open modified damaged legacy WAL: got %d bytes, want %d bytes", len(after), len(damaged))
 			}
 		})
+	}
+}
+
+func TestIssue649ZeroLengthHeaderWithNonZeroChecksumOrTrailingBytesFails(t *testing.T) {
+	cases := map[string][]byte{
+		"nonzero_checksum": {0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00},
+		"nonzero_trailing": {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01},
+	}
+	for name, tail := range cases {
+		t.Run(name, func(t *testing.T) {
+			directory, _ := setupIssue649Directory(t, false)
+			appendRawWALBytes(t, directory, tail)
+			engine, err := Open(directory)
+			if engine != nil {
+				_ = engine.Close()
+				t.Fatalf("Open succeeded on invalid zero-length record (%s)", name)
+			}
+			if err == nil {
+				t.Fatalf("expected error on invalid zero-length record (%s)", name)
+			}
+		})
+	}
+}
+
+func TestIssue649CleanUncommittedTransactionTruncatesToCommittedBoundary(t *testing.T) {
+	directory, committedSize := setupIssue649Directory(t, false)
+	appendWALTestPayload(t, directory, encodePayload(walBegin, "", "", nil))
+	appendWALTestPayload(t, directory, encodePayload(walInsert, "app", "items", []string{"uncommitted"}))
+	assertIssue649RecoveredAndWritable(t, directory, committedSize, 1)
+}
+
+func TestIssue649VerifyRejectsCorruptStateAndCleanOpenDoesNotTruncate(t *testing.T) {
+	directory, _ := setupIssue649Directory(t, false)
+	engine, err := loadEngineState(directory)
+	if err != nil {
+		t.Fatalf("loadEngineState on clean WAL: %v", err)
+	}
+	if engine == nil || engine.walReplay.needsTruncate || engine.walReplay.truncateOffset != 0 {
+		t.Fatalf("clean WAL replay = %+v, want needsTruncate=false truncateOffset=0", engine.walReplay)
+	}
+	if err := os.WriteFile(rowsMetaPath(directory), []byte("bad\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Verify(directory); err == nil {
+		t.Fatal("Verify succeeded on damaged tables.meta")
+	}
+}
+
+func TestIssue649IOErrorsPropagateCleanly(t *testing.T) {
+	closedFile, err := os.CreateTemp(t.TempDir(), "wal-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := closedFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readWALRecord(closedFile, 0, 16); err == nil {
+		t.Fatal("readWALRecord on closed file succeeded")
+	}
+	if _, err := handleShortWALPayload(closedFile, 0, 32); err == nil {
+		t.Fatal("handleShortWALPayload on closed file succeeded")
+	}
+	if _, err := walTailHasValidRecord(closedFile, 0, 32, 16); err == nil {
+		t.Fatal("walTailHasValidRecord on closed file succeeded")
+	}
+	if _, err := validWALPayloadSection(closedFile, 0, 16, 0); err == nil {
+		t.Fatal("validWALPayloadSection on closed file succeeded")
+	}
+	if _, err := readWALPayload(closedFile, 0, 16, 0, 16); err == nil {
+		t.Fatal("readWALPayload on closed file succeeded")
+	}
+	if err := truncateWALFile(closedFile, 0); err == nil {
+		t.Fatal("truncateWALFile on closed file succeeded")
+	}
+	dir := t.TempDir()
+	walPath := rowsWalPath(dir)
+	if err := os.MkdirAll(rowsWalDirectory(dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(walPath, []byte("short"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(walPath, 0o600) })
+	if file, err := openWALFile(dir, walReplayResult{truncateOffset: 0, needsTruncate: true}); err == nil {
+		_ = file.Close()
+		t.Fatal("openWALFile succeeded on read-only WAL")
+	}
+}
+
+func TestIssue649ChunkBoundaryScanDetectsRecordAcrossBoundary(t *testing.T) {
+	directory := newWALReplayDirectory(t)
+	appendWALTestPayload(t, directory, append([]byte{walInsert}, []byte("app\x00items\x00first")...))
+	appendWALTestPayload(t, directory, append([]byte{walInsert}, []byte("app\x00items\x00second")...))
+
+	file, err := os.Open(rowsWalPath(directory))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := walTailHasValidRecord(file, walRecordHeaderSize, info.Size()-walRecordHeaderSize, 8)
+	if err != nil || !found {
+		t.Fatalf("walTailHasValidRecord across 8-byte chunks = (%t, %v), want (true, nil)", found, err)
 	}
 }
 
