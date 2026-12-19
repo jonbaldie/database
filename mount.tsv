@@ -1,0 +1,24 @@
+base 1 4af33a431 1409407555 9.734
+builds_verified 1 errors 0
+mount 1 4af33a431 1290747338 3.866
+builds_verified 2 errors 0
+base 2 4af33a432 1409407082 8.135
+builds_verified 3 errors 0
+mount 2 4af33a432 1290747338 2.968
+builds_verified 4 errors 0
+base 3 4af33a433 1409407082 9.296
+builds_verified 5 errors 0
+mount 3 4af33a433 1290747338 3.602
+builds_verified 6 errors 0
+base 4 4af33a434 1409407082 8.982
+builds_verified 7 errors 0
+mount 4 4af33a434 1290747338 3.459
+builds_verified 8 errors 0
+base 5 4af33a435 1409407082 9.346
+builds_verified 9 errors 0
+mount 5 4af33a435 1290747338 4.828
+builds_verified 10 errors 0
+base bytes median 1409407082 range 1409407082 1409407555
+base seconds median 9.296 range 8.135 9.734
+mount bytes median 1290747338 range 1290747338 1290747338
+mount seconds median 3.602 range 2.968 4.828

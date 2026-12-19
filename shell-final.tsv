@@ -1,0 +1,13 @@
+db-hill1219:base 1 1.103 hash matched
+db-hill1219:temurin 1 10.563 hash matched
+db-hill1219:base 2 0.652 hash matched
+db-hill1219:temurin 2 9.061 hash matched
+db-hill1219:base 3 0.485 hash matched
+db-hill1219:temurin 3 9.062 hash matched
+db-hill1219:base 4 0.478 hash matched
+db-hill1219:temurin 4 9.554 hash matched
+db-hill1219:base 5 2.988 hash matched
+db-hill1219:temurin 5 12.827 hash matched
+db-hill1219:base seconds median 0.652 range 0.478 2.988
+db-hill1219:temurin seconds median 9.554 range 9.061 12.827
+verified 10 errors 0

@@ -1,0 +1,4 @@
+all modules verified
+mkdir -p bin
+go build -trimpath -buildvcs=false -ldflags '-s -w -X github.com/jonbaldie/database/internal/buildinfo.ProductVersion=0.2.22 -X github.com/jonbaldie/database/internal/buildinfo.BuildIdentity=local' -o bin/database ./cmd/database
+fad53817ab27f14d1e1c3731aa9dc3272c10ec8ba00ba267cb6b26946d982724  bin/database

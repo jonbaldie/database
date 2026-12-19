@@ -1,0 +1,24 @@
+copied 1 9fb7dd2c1 1030704185 5.629
+builds_verified 1 errors 0
+temurin 1 9fb7dd2c1 965490632 2.873
+builds_verified 2 errors 0
+copied 2 9fb7dd2c2 1030704185 3.643
+builds_verified 3 errors 0
+temurin 2 9fb7dd2c2 965490632 2.306
+builds_verified 4 errors 0
+copied 3 9fb7dd2c3 1030704185 3.68
+builds_verified 5 errors 0
+temurin 3 9fb7dd2c3 965490632 2.298
+builds_verified 6 errors 0
+copied 4 9fb7dd2c4 1030704185 4.452
+builds_verified 7 errors 0
+temurin 4 9fb7dd2c4 965490632 1.787
+builds_verified 8 errors 0
+copied 5 9fb7dd2c5 1030704185 3.232
+builds_verified 9 errors 0
+temurin 5 9fb7dd2c5 965490632 1.918
+builds_verified 10 errors 0
+copied bytes median 1030704185 range 1030704185 1030704185
+copied seconds median 3.68 range 3.232 5.629
+temurin bytes median 965490632 range 965490632 965490632
+temurin seconds median 2.298 range 1.787 2.873

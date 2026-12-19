@@ -1,0 +1,24 @@
+debian 1 23fd54451 1072407663 6.436
+builds_verified 1 errors 0
+copied 1 23fd54451 1030704185 3.681
+builds_verified 2 errors 0
+debian 2 23fd54452 1072407663 4.236
+builds_verified 3 errors 0
+copied 2 23fd54452 1030704185 2.668
+builds_verified 4 errors 0
+debian 3 23fd54453 1072407663 4.267
+builds_verified 5 errors 0
+copied 3 23fd54453 1030704185 2.526
+builds_verified 6 errors 0
+debian 4 23fd54454 1072407663 4.594
+builds_verified 7 errors 0
+copied 4 23fd54454 1030704185 1.714
+builds_verified 8 errors 0
+debian 5 23fd54455 1072407663 2.857
+builds_verified 9 errors 0
+copied 5 23fd54455 1030704185 1.844
+builds_verified 10 errors 0
+debian bytes median 1072407663 range 1072407663 1072407663
+debian seconds median 4.267 range 2.857 6.436
+copied bytes median 1030704185 range 1030704185 1030704185
+copied seconds median 2.526 range 1.714 3.681

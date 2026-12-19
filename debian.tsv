@@ -1,0 +1,24 @@
+mount 1 4995c8641 1290747338 7.319
+builds_verified 1 errors 0
+debian 1 4995c8641 1072407663 2.745
+builds_verified 2 errors 0
+mount 2 4995c8642 1290747338 4.612
+builds_verified 3 errors 0
+debian 2 4995c8642 1072407663 3.78
+builds_verified 4 errors 0
+mount 3 4995c8643 1290747338 5.402
+builds_verified 5 errors 0
+debian 3 4995c8643 1072407663 3.984
+builds_verified 6 errors 0
+mount 4 4995c8644 1290747338 4.466
+builds_verified 7 errors 0
+debian 4 4995c8644 1072407663 2.818
+builds_verified 8 errors 0
+mount 5 4995c8645 1290747338 5.087
+builds_verified 9 errors 0
+debian 5 4995c8645 1072407663 2.418
+builds_verified 10 errors 0
+mount bytes median 1290747338 range 1290747338 1290747338
+mount seconds median 5.087 range 4.466 7.319
+debian bytes median 1072407663 range 1072407663 1072407663
+debian seconds median 2.818 range 2.418 3.984

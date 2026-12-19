@@ -1,0 +1,13 @@
+db-hill1219:base 1 1.188 hash matched
+db-hill1219:mount 1 13.072 hash matched
+db-hill1219:base 2 0.862 hash matched
+db-hill1219:mount 2 12.604 hash matched
+db-hill1219:base 3 1.708 hash matched
+db-hill1219:mount 3 13.803 hash matched
+db-hill1219:base 4 1.282 hash matched
+db-hill1219:mount 4 14.592 hash matched
+db-hill1219:base 5 0.899 hash matched
+db-hill1219:mount 5 12.09 hash matched
+db-hill1219:base seconds median 1.188 range 0.862 1.708
+db-hill1219:mount seconds median 13.072 range 12.09 14.592
+verified 10 errors 0

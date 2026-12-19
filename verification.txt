@@ -1,0 +1,166 @@
+Database dev image, Linux ARM64
+Base b56196b5e6190abe298a5c4844b9aebe8c6af330
+Candidate ad268107b37616ddded62e7380d46204dde56da9
+The uncompressed size reported by docker image inspect fell 31.5%.
+The target was 30% after at least four changes tested separately.
+Docker includes shared layers. Download size and unique disk use can differ.
+Unmodified archive sizes in bytes
+base 1409405808
+temurin 965490617
+The edited builds differ slightly in size from the unmodified archives.
+
+Use git archive to extract each revision into separate folders base and temurin.
+Build each once with docker build -t NAME -f dev.Dockerfile . in its folder.
+Run python3 bench.py base temurin on the same Docker engine.
+Each sample changes the build identity in one Go source file and checks
+that exact value in the new binary. The clock covers docker build through
+docker run version. The same change goes to both sides of each pair.
+The builder has warm dependency layers. The host has eight cores with
+other processes active. The first pair overlapped the image import
+from a clean builder. All samples are included. No cold timing claim.
+
+base 1 7ac8b5371 1409407555 14.35
+builds_verified 1 errors 0
+temurin 1 7ac8b5371 965490632 5.398
+builds_verified 2 errors 0
+base 2 7ac8b5372 1409407082 9.139
+builds_verified 3 errors 0
+temurin 2 7ac8b5372 965490632 4.173
+builds_verified 4 errors 0
+base 3 7ac8b5373 1409407082 8.891
+builds_verified 5 errors 0
+temurin 3 7ac8b5373 965490632 3.638
+builds_verified 6 errors 0
+base 4 7ac8b5374 1409407082 7.407
+builds_verified 7 errors 0
+temurin 4 7ac8b5374 965490632 2.875
+builds_verified 8 errors 0
+base 5 7ac8b5375 1409407082 7.655
+builds_verified 9 errors 0
+temurin 5 7ac8b5375 965490632 3.74
+builds_verified 10 errors 0
+base bytes median 1409407082 range 1409407082 1409407555
+base seconds median 8.891 range 7.407 14.35
+temurin bytes median 965490632 range 965490632 965490632
+temurin seconds median 3.74 range 2.875 5.398
+
+Repeat after the fresh builder finished and was removed.
+The same alternating harness ran again without concurrent task builds.
+base 1 c2261f191 1409407555 8.835
+builds_verified 1 errors 0
+temurin 1 c2261f191 965490632 4.097
+builds_verified 2 errors 0
+base 2 c2261f192 1409407082 8.801
+builds_verified 3 errors 0
+temurin 2 c2261f192 965490632 3.491
+builds_verified 4 errors 0
+base 3 c2261f193 1409407082 7.977
+builds_verified 5 errors 0
+temurin 3 c2261f193 965490632 3.349
+builds_verified 6 errors 0
+base 4 c2261f194 1409407082 8.357
+builds_verified 7 errors 0
+temurin 4 c2261f194 965490632 3.855
+builds_verified 8 errors 0
+base 5 c2261f195 1409407082 7.376
+builds_verified 9 errors 0
+temurin 5 c2261f195 965490632 3.752
+builds_verified 10 errors 0
+base bytes median 1409407082 range 1409407082 1409407555
+base seconds median 8.357 range 7.376 8.835
+temurin bytes median 965490632 range 965490632 965490632
+temurin seconds median 3.752 range 3.349 4.097
+
+The original final layer stored compiler objects alongside the binary.
+docker history reported 129 MB for that layer. The cache mount trial
+stored 9.98 MB. The compiled objects now live in the builder cache.
+The original Go base included unrelated compilers and VCS tools.
+The slim base retains gcc and libc6-dev for Go's race detector.
+The Node trial used Node 22 and npm 10. The Java trial used Temurin 17.
+The JRE has its own trust store. Its desktop and sound libraries lack
+X11 and ALSA dependencies. The repository runs Java in headless mode.
+Pulls for the additional stages can increase cold build traffic.
+Intermediate trials share a compiler cache and can overlap with other
+work. Compare their sizes only. Use results.tsv for edited-source times.
+
+Trial revisions and the rejected variant
+0c1f65532a432f162c9f781e52ed4454b072ee5e perf(dev): reuse Go build objects outside the image
+adffd83ed1cf0fa8d5e9696f4a1de3c881e97cfe perf(dev): copy the Go toolchain into Debian slim
+abeecf906bbb7d26d8c7e141ccd012426d0cf00b perf(dev): copy Node and npm from the Bookworm image
+ad268107b37616ddded62e7380d46204dde56da9 perf(dev): use the Temurin 17 runtime for TLC
+
+For the rejected direct trial use the copied revision with direct.Dockerfile.
+Copy that file over dev.Dockerfile in an exported source tree.
+
+A separate empty Buildx builder built the final image from a source
+archive without host mounts. A fresh container also rebuilt the binary
+with --network none. The full verification script needs internet access.
+fad53817ab27f14d1e1c3731aa9dc3272c10ec8ba00ba267cb6b26946d982724  bin/database
+{"schema":"database.version/v1","product_version":"0.2.22","build_identity":"local","platform":"linux/arm64","go_version":"go1.26.12","data_compatibility":"0.1.x","backup_compatibility":"0.1.x","mysql_application_compatibility_profile":"0.1"}
+all modules verified
+
+all modules verified
+mkdir -p bin
+go build -trimpath -buildvcs=false -ldflags '-s -w -X github.com/jonbaldie/database/internal/buildinfo.ProductVersion=0.2.22 -X github.com/jonbaldie/database/internal/buildinfo.BuildIdentity=local' -o bin/database ./cmd/database
+fad53817ab27f14d1e1c3731aa9dc3272c10ec8ba00ba267cb6b26946d982724  bin/database
+
+
+For the first manual rebuild inside a fresh two-CPU container,
+run python3 shell.py BASE_TAG CACHE_TRIAL_TAG on Linux ARM64.
+This isolates the effect of moving the cache in trial one.
+db-hill1219:base 1 1.188 hash matched
+db-hill1219:mount 1 13.072 hash matched
+db-hill1219:base 2 0.862 hash matched
+db-hill1219:mount 2 12.604 hash matched
+db-hill1219:base 3 1.708 hash matched
+db-hill1219:mount 3 13.803 hash matched
+db-hill1219:base 4 1.282 hash matched
+db-hill1219:mount 4 14.592 hash matched
+db-hill1219:base 5 0.899 hash matched
+db-hill1219:mount 5 12.09 hash matched
+db-hill1219:base seconds median 1.188 range 0.862 1.708
+db-hill1219:mount seconds median 13.072 range 12.09 14.592
+verified 10 errors 0
+
+The same command with the original and final images gave these results.
+db-hill1219:base 1 1.103 hash matched
+db-hill1219:temurin 1 10.563 hash matched
+db-hill1219:base 2 0.652 hash matched
+db-hill1219:temurin 2 9.061 hash matched
+db-hill1219:base 3 0.485 hash matched
+db-hill1219:temurin 3 9.062 hash matched
+db-hill1219:base 4 0.478 hash matched
+db-hill1219:temurin 4 9.554 hash matched
+db-hill1219:base 5 2.988 hash matched
+db-hill1219:temurin 5 12.827 hash matched
+db-hill1219:base seconds median 0.652 range 0.478 2.988
+db-hill1219:temurin seconds median 9.554 range 9.061 12.827
+verified 10 errors 0
+
+Both full verification runs exited 0. In the race suite, the blackbox
+package took 40.281 s in the original run and 65.963 s in the final run.
+The package builds another binary in test/blackbox/blackbox_test.go
+when DATABASE_BLACKBOX_EXECUTABLE is unset. That step now has a cold
+compiler cache. The final run also shared the host with a cold image
+build. One sample per image cannot isolate the cause or size of the change.
+The checks cover the database workflows. They do not cover desktop Java,
+native npm add-ons or non-Git version control systems.
+
+Selected final output follows.
+--- PASS: TestExecutableVersionAndLifecycleArePublic (0.15s)
+--- PASS: TestMySQLClientCanAuthenticatePersistAndResetSession (0.14s)
+--- PASS: TestDiagnosticsHTTPContractIsObservableEndToEnd (0.04s)
+ok      github.com/jonbaldie/database/test/blackbox 0.336s
+Model exit: 0; real-code check exit: 0
+go test -race ./...
+ok      github.com/jonbaldie/database/test/blackbox 65.963s
+ok      github.com/jonbaldie/database/test/qualitygate  3.547s
+No vulnerabilities found.
+
+Independent review of the two unmodified images returned PASS+NOTES.
+The reviewer ran lifecycle and HTTP tests as the dev user without network
+access or host mounts, verified Go modules and TLC, and checked Node and Java.
+The review flags cold pulls, a cold shell cache, and no AMD64 measurements.
+
+Trial gates use sh gate.sh IMAGE with no host mounts.
+Each trial also produced the same Linux ARM64 database binary checksum.

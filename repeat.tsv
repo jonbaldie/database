@@ -1,0 +1,24 @@
+base 1 c2261f191 1409407555 8.835
+builds_verified 1 errors 0
+temurin 1 c2261f191 965490632 4.097
+builds_verified 2 errors 0
+base 2 c2261f192 1409407082 8.801
+builds_verified 3 errors 0
+temurin 2 c2261f192 965490632 3.491
+builds_verified 4 errors 0
+base 3 c2261f193 1409407082 7.977
+builds_verified 5 errors 0
+temurin 3 c2261f193 965490632 3.349
+builds_verified 6 errors 0
+base 4 c2261f194 1409407082 8.357
+builds_verified 7 errors 0
+temurin 4 c2261f194 965490632 3.855
+builds_verified 8 errors 0
+base 5 c2261f195 1409407082 7.376
+builds_verified 9 errors 0
+temurin 5 c2261f195 965490632 3.752
+builds_verified 10 errors 0
+base bytes median 1409407082 range 1409407082 1409407555
+base seconds median 8.357 range 7.376 8.835
+temurin bytes median 965490632 range 965490632 965490632
+temurin seconds median 3.752 range 3.349 4.097

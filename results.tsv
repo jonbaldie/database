@@ -1,0 +1,24 @@
+base 1 7ac8b5371 1409407555 14.35
+builds_verified 1 errors 0
+temurin 1 7ac8b5371 965490632 5.398
+builds_verified 2 errors 0
+base 2 7ac8b5372 1409407082 9.139
+builds_verified 3 errors 0
+temurin 2 7ac8b5372 965490632 4.173
+builds_verified 4 errors 0
+base 3 7ac8b5373 1409407082 8.891
+builds_verified 5 errors 0
+temurin 3 7ac8b5373 965490632 3.638
+builds_verified 6 errors 0
+base 4 7ac8b5374 1409407082 7.407
+builds_verified 7 errors 0
+temurin 4 7ac8b5374 965490632 2.875
+builds_verified 8 errors 0
+base 5 7ac8b5375 1409407082 7.655
+builds_verified 9 errors 0
+temurin 5 7ac8b5375 965490632 3.74
+builds_verified 10 errors 0
+base bytes median 1409407082 range 1409407082 1409407555
+base seconds median 8.891 range 7.407 14.35
+temurin bytes median 965490632 range 965490632 965490632
+temurin seconds median 3.74 range 2.875 5.398

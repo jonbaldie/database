@@ -1,0 +1,24 @@
+copied 1 b4e1c0c01 1030704185 8.906
+builds_verified 1 errors 0
+direct 1 b4e1c0c01 1047116480 5.08
+builds_verified 2 errors 0
+copied 2 b4e1c0c02 1030704185 6.096
+builds_verified 3 errors 0
+direct 2 b4e1c0c02 1047116480 3.413
+builds_verified 4 errors 0
+copied 3 b4e1c0c03 1030704185 3.832
+builds_verified 5 errors 0
+direct 3 b4e1c0c03 1047116480 2.17
+builds_verified 6 errors 0
+copied 4 b4e1c0c04 1030704185 3.515
+builds_verified 7 errors 0
+direct 4 b4e1c0c04 1047116480 1.898
+builds_verified 8 errors 0
+copied 5 b4e1c0c05 1030704185 2.897
+builds_verified 9 errors 0
+direct 5 b4e1c0c05 1047116480 1.636
+builds_verified 10 errors 0
+copied bytes median 1030704185 range 1030704185 1030704185
+copied seconds median 3.832 range 2.897 8.906
+direct bytes median 1047116480 range 1047116480 1047116480
+direct seconds median 2.17 range 1.636 5.08
