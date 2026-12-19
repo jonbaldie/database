@@ -2,6 +2,8 @@
 
 FROM golang:1.26.12-bookworm AS toolchain
 
+FROM node:22-bookworm-slim AS node
+
 FROM debian:bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -13,11 +15,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     libc6-dev \
     make \
-    npm \
     perl \
     procps \
     python3 \
     && rm -rf /var/lib/apt/lists/*
+
+COPY --from=node /usr/local/bin/node /usr/local/bin/
+COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
 COPY --from=toolchain /usr/local/go /usr/local/go
 ENV GOTOOLCHAIN=local GOPATH=/go
