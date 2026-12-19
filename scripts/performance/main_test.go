@@ -134,6 +134,22 @@ func TestIsReferenceEnvironmentRequiresPublishedMac15_5Envelope(t *testing.T) {
 	}
 }
 
+func TestParseLinuxCPUModel(t *testing.T) {
+	const arm = "processor\t: 0\nCPU implementer\t: 0x61\nCPU part\t: 0x000\nCPU revision\t: 0\n"
+	for _, test := range []struct{ input, want string }{
+		{"model name\t: Intel(R) Xeon(R) Processor\n", "Intel(R) Xeon(R) Processor"},
+		{arm, "ARM implementer 0x61 part 0x000"},
+		{arm + "\nCPU implementer : 0x61\nCPU part : 0x001\n", "ARM implementer 0x61 part 0x000"},
+		{arm + "model name : Cortex-A76\n", "Cortex-A76"},
+		{"CPU implementer : 0x61\n\nCPU part : 0x000\n", "unknown"},
+		{"processor : 0\n", "unknown"},
+	} {
+		if got := parseLinuxCPUModel(test.input); got != test.want {
+			t.Errorf("parseLinuxCPUModel(%q) = %q, want %q", test.input, got, test.want)
+		}
+	}
+}
+
 func TestBenchmarkEnvironmentRecordsConcreteHostFacts(t *testing.T) {
 	environment := collectHostEnvironment()
 	required := []string{"os_version", "kernel", "cpu_model", "cpu_count", "memory_bytes", "machine_model"}
