@@ -239,21 +239,34 @@ func (e *Engine) DropTable(namespace, name string) error {
 	if e.closed {
 		return errClosed
 	}
-	if _, found := e.tables[tableKey(namespace, name)]; !found {
+	key := tableKey(namespace, name)
+	removed, found := e.tables[key]
+	if !found {
 		return nil
-	}
-	delete(e.tables, tableKey(namespace, name))
-	if err := e.persistMetaLocked(); err != nil {
-		return err
-	}
-	if err := removeLegacyCheckpoint(e.directory, namespace, name); err != nil {
-		return err
 	}
 	position, err := e.wal.Seek(0, io.SeekEnd)
 	if err != nil {
 		return err
 	}
-	return e.checkpointLocked(position)
+	delete(e.tables, key)
+	published, err := e.checkpointWithStatusLocked(position)
+	if err != nil {
+		if !published {
+			e.tables[key] = removed
+		} else {
+			e.stopAfterPublicationFailure()
+		}
+		return err
+	}
+	if err := e.persistMetaLocked(); err != nil {
+		e.stopAfterPublicationFailure()
+		return err
+	}
+	if err := removeLegacyCheckpoint(e.directory, namespace, name); err != nil {
+		e.stopAfterPublicationFailure()
+		return err
+	}
+	return nil
 }
 
 func removeLegacyCheckpoint(directory, namespace, name string) error {
