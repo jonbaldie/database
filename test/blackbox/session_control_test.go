@@ -50,16 +50,18 @@ func TestMySQLSessionObservationAndQueryCancellation(t *testing.T) {
 		t.Fatalf("unprivileged process list: %#v", users)
 	}
 
-	pending := queryAsync(writer, "UPDATE records SET id = 2 WHERE id = 1")
-	waitForProcessListQuery(t, writerControl, writer.connectionID)
+	const ownQuery = "UPDATE records SET id = 2 WHERE id = 1"
+	pending := queryAsync(writer, ownQuery)
+	waitForProcessListQuery(t, writerControl, writer.connectionID, ownQuery)
 	mustQuery(t, writerControl, "KILL QUERY "+strconv.FormatUint(uint64(writer.connectionID), 10))
 	result := <-pending
 	if result.errCode != 1317 {
 		t.Fatalf("cancelled own writer result: %#v", result)
 	}
 
-	pending = queryAsync(writer, "UPDATE records SET id = 2 WHERE id = 1")
-	waitForProcessListQuery(t, observer, writer.connectionID)
+	const elevatedQuery = "UPDATE records SET id = 3 WHERE id = 1"
+	pending = queryAsync(writer, elevatedQuery)
+	waitForProcessListQuery(t, observer, writer.connectionID, elevatedQuery)
 	mustQuery(t, observer, "KILL QUERY "+strconv.FormatUint(uint64(writer.connectionID), 10))
 	if result := <-pending; result.errCode != 1317 {
 		t.Fatalf("cancelled elevated writer result: %#v", result)
@@ -78,9 +80,9 @@ func TestMySQLSessionObservationAndQueryCancellation(t *testing.T) {
 	}
 }
 
-func processListHasQuery(result wireResult, connectionID uint32) bool {
+func processListHasQuery(result wireResult, connectionID uint32, query string) bool {
 	for _, row := range result.rows {
-		if len(row) > 4 && row[0] == strconv.FormatUint(uint64(connectionID), 10) && row[4] == "Query" {
+		if len(row) > 7 && row[0] == strconv.FormatUint(uint64(connectionID), 10) && row[4] == "Query" && row[7] == query {
 			return true
 		}
 	}
@@ -101,7 +103,7 @@ func processListUsers(t *testing.T, result wireResult) map[string]bool {
 	return users
 }
 
-func waitForProcessListQuery(t *testing.T, client *wireClient, connectionID uint32) {
+func waitForProcessListQuery(t *testing.T, client *wireClient, connectionID uint32, query string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
@@ -109,11 +111,11 @@ func waitForProcessListQuery(t *testing.T, client *wireClient, connectionID uint
 		if result.err != "" {
 			t.Fatalf("show processlist: %#v", result)
 		}
-		if processListHasQuery(result, connectionID) {
+		if processListHasQuery(result, connectionID, query) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("connection %d was not visible as an active query: %#v", connectionID, result)
+			t.Fatalf("connection %d did not show active query %q: %#v", connectionID, query, result)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
