@@ -61,32 +61,38 @@ func (e *Engine) Checkpoint() error {
 }
 
 func (e *Engine) checkpointLocked(walOffset int64) error {
-	if err := e.publishCheckpointSnapshot(walOffset); err != nil {
-		return err
+	_, err := e.checkpointWithStatusLocked(walOffset)
+	return err
+}
+
+func (e *Engine) checkpointWithStatusLocked(walOffset int64) (bool, error) {
+	published, err := e.publishCheckpointSnapshot(walOffset)
+	if err != nil {
+		return published, err
 	}
 	nextGeneration := e.walGeneration + 1
 	nextWAL, err := e.prepareReplacementWAL(nextGeneration)
 	if err != nil {
-		return err
+		return true, err
 	}
-	return e.publishReplacementWAL(nextWAL, nextGeneration, walOffset)
+	return true, e.publishReplacementWAL(nextWAL, nextGeneration, walOffset)
 }
 
-func (e *Engine) publishCheckpointSnapshot(walOffset int64) error {
+func (e *Engine) publishCheckpointSnapshot(walOffset int64) (bool, error) {
 	checkpointTemporary := rowsGlobalCheckpointPath(e.directory) + ".tmp"
 	if err := e.writeCheckpointTemporary(checkpointTemporary, walOffset); err != nil {
-		return err
+		return false, err
 	}
 	if err := e.callCheckpointHook(checkpointTempSynced); err != nil {
-		return err
+		return false, err
 	}
 	if err := os.Rename(checkpointTemporary, rowsGlobalCheckpointPath(e.directory)); err != nil {
-		return err
+		return false, err
 	}
 	if err := e.syncCheckpointDirectory(); err != nil {
-		return err
+		return true, err
 	}
-	return e.callCheckpointHook(checkpointPublished)
+	return true, e.callCheckpointHook(checkpointPublished)
 }
 
 func (e *Engine) prepareReplacementWAL(nextGeneration uint64) (*os.File, error) {
@@ -131,6 +137,10 @@ func (e *Engine) publishReplacementWAL(nextWAL *os.File, nextGeneration uint64, 
 
 func (e *Engine) stopAfterWALPublicationFailure(nextWAL *os.File) {
 	_ = nextWAL.Close()
+	e.stopAfterPublicationFailure()
+}
+
+func (e *Engine) stopAfterPublicationFailure() {
 	if e.wal != nil {
 		_ = e.wal.Close()
 		e.wal = nil
