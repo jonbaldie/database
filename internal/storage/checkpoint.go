@@ -246,20 +246,30 @@ func (e *Engine) decodeGlobalCheckpoint(file *os.File) (checkpointState, error) 
 		return checkpointState{}, fmt.Errorf("checkpoint is incomplete")
 	}
 	bodySize := info.Size() - checkpointDigestSize
+	if err := verifyCheckpointFileDigest(file, bodySize); err != nil {
+		return checkpointState{}, err
+	}
 	limited := &io.LimitedReader{R: file, N: bodySize}
-	hasher := sha256.New()
-	reader := io.TeeReader(limited, hasher)
-	state, err := e.readCheckpointBody(reader, uint64(bodySize))
+	state, err := e.readCheckpointBody(limited)
 	if err != nil {
 		return checkpointState{}, err
 	}
 	if limited.N != 0 {
 		return checkpointState{}, fmt.Errorf("checkpoint contains trailing data")
 	}
-	if err := verifyCheckpointDigest(file, hasher.Sum(nil)); err != nil {
-		return checkpointState{}, err
-	}
 	return state, nil
+}
+
+func verifyCheckpointFileDigest(file *os.File, bodySize int64) error {
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, io.LimitReader(file, bodySize)); err != nil {
+		return err
+	}
+	if err := verifyCheckpointDigest(file, hasher.Sum(nil)); err != nil {
+		return err
+	}
+	_, err := file.Seek(0, io.SeekStart)
+	return err
 }
 
 func verifyCheckpointDigest(file *os.File, computed []byte) error {
@@ -273,20 +283,20 @@ func verifyCheckpointDigest(file *os.File, computed []byte) error {
 	return nil
 }
 
-func (e *Engine) readCheckpointBody(reader io.Reader, maximum uint64) (checkpointState, error) {
-	state, tableCount, err := readCheckpointHeader(reader, maximum)
+func (e *Engine) readCheckpointBody(reader *io.LimitedReader) (checkpointState, error) {
+	state, tableCount, err := readCheckpointHeader(reader)
 	if err != nil {
 		return checkpointState{}, err
 	}
 	for range tableCount {
-		if err := e.readCheckpointTable(reader, maximum); err != nil {
+		if err := e.readCheckpointTable(reader); err != nil {
 			return checkpointState{}, err
 		}
 	}
 	return state, nil
 }
 
-func readCheckpointHeader(reader io.Reader, maximum uint64) (checkpointState, uint32, error) {
+func readCheckpointHeader(reader *io.LimitedReader) (checkpointState, uint32, error) {
 	magic := make([]byte, len(checkpointFileMagic))
 	if _, err := io.ReadFull(reader, magic); err != nil {
 		return checkpointState{}, 0, err
@@ -308,18 +318,18 @@ func readCheckpointHeader(reader io.Reader, maximum uint64) (checkpointState, ui
 	if err := binary.Read(reader, binary.LittleEndian, &tableCount); err != nil {
 		return checkpointState{}, 0, err
 	}
-	if uint64(tableCount) > maximum {
+	if int64(tableCount) > reader.N {
 		return checkpointState{}, 0, fmt.Errorf("checkpoint table count is invalid")
 	}
 	return state, tableCount, nil
 }
 
-func (e *Engine) readCheckpointTable(reader io.Reader, maximum uint64) error {
-	namespace, err := readCheckpointString(reader, maximum)
+func (e *Engine) readCheckpointTable(reader *io.LimitedReader) error {
+	namespace, err := readCheckpointString(reader)
 	if err != nil {
 		return err
 	}
-	name, err := readCheckpointString(reader, maximum)
+	name, err := readCheckpointString(reader)
 	if err != nil {
 		return err
 	}
@@ -332,13 +342,13 @@ func (e *Engine) readCheckpointTable(reader io.Reader, maximum uint64) error {
 	if err := binary.Read(reader, binary.LittleEndian, &rowCount); err != nil {
 		return err
 	}
-	if rowCount > maximum {
+	if rowCount > uint64(reader.N/4) {
 		return fmt.Errorf("checkpoint row count is invalid")
 	}
 	return readCheckpointRows(reader, current, rowCount)
 }
 
-func readCheckpointRows(reader io.Reader, current *table, rowCount uint64) error {
+func readCheckpointRows(reader *io.LimitedReader, current *table, rowCount uint64) error {
 	for range rowCount {
 		row, err := readRow(reader)
 		if err != nil {
@@ -369,12 +379,12 @@ func writeCheckpointString(writer io.Writer, value string) error {
 	return err
 }
 
-func readCheckpointString(reader io.Reader, maximum uint64) (string, error) {
+func readCheckpointString(reader *io.LimitedReader) (string, error) {
 	var length uint32
 	if err := binary.Read(reader, binary.LittleEndian, &length); err != nil {
 		return "", err
 	}
-	if uint64(length) > maximum {
+	if int64(length) > reader.N {
 		return "", fmt.Errorf("checkpoint string length is invalid")
 	}
 	value := make([]byte, length)

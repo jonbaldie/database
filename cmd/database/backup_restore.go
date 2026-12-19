@@ -24,6 +24,8 @@ const (
 	backupSchema       = "database.backup/v1"
 )
 
+var maxBackupExtractBytes int64 = 16 << 30
+
 type backupManifest struct {
 	Schema            string       `json:"schema"`
 	BackupVersion     string       `json:"backup_version"`
@@ -659,13 +661,22 @@ func readBackupEntries(archive *tar.Reader, directory string) (backupManifest, m
 }
 
 type backupEntryReader struct {
-	archive       *tar.Reader
-	directory     string
-	files         map[string]storedBackupFile
-	seen          map[string]bool
-	manifest      backupManifest
-	manifestFound bool
-	buffer        []byte
+	archive        *tar.Reader
+	directory      string
+	files          map[string]storedBackupFile
+	seen           map[string]bool
+	manifest       backupManifest
+	manifestFound  bool
+	extractedBytes int64
+	buffer         []byte
+}
+
+func (reader *backupEntryReader) reserveBytes(size int64) error {
+	if size > maxBackupExtractBytes-reader.extractedBytes {
+		return errors.New("backup archive exceeds maximum size")
+	}
+	reader.extractedBytes += size
+	return nil
 }
 
 func (reader *backupEntryReader) result() (backupManifest, map[string]storedBackupFile, error) {
@@ -676,20 +687,10 @@ func (reader *backupEntryReader) result() (backupManifest, map[string]storedBack
 }
 
 func (reader *backupEntryReader) read(header *tar.Header) error {
-	path, err := restorePath("", header.Name)
-	if err != nil || path == "" {
-		return errors.New("unsafe backup path")
+	path, isDir, err := reader.validateHeader(header)
+	if err != nil || isDir {
+		return err
 	}
-	if header.FileInfo().IsDir() {
-		return nil
-	}
-	if !header.FileInfo().Mode().IsRegular() || header.Size < 0 {
-		return errors.New("invalid backup archive entry")
-	}
-	if reader.seen[path] {
-		return errors.New("duplicate backup archive entry")
-	}
-	reader.seen[path] = true
 	if path == backupManifestPath {
 		return reader.readManifest(header.Size)
 	}
@@ -698,6 +699,27 @@ func (reader *backupEntryReader) read(header *tar.Header) error {
 		reader.files[path] = stored
 	}
 	return err
+}
+
+func (reader *backupEntryReader) validateHeader(header *tar.Header) (string, bool, error) {
+	path, err := restorePath("", header.Name)
+	if err != nil || path == "" {
+		return "", false, errors.New("unsafe backup path")
+	}
+	if header.FileInfo().IsDir() {
+		return "", true, nil
+	}
+	if !header.FileInfo().Mode().IsRegular() || header.Size < 0 {
+		return "", false, errors.New("invalid backup archive entry")
+	}
+	if err := reader.reserveBytes(header.Size); err != nil {
+		return "", false, err
+	}
+	if reader.seen[path] {
+		return "", false, errors.New("duplicate backup archive entry")
+	}
+	reader.seen[path] = true
+	return path, false, nil
 }
 
 func (reader *backupEntryReader) readManifest(size int64) error {
