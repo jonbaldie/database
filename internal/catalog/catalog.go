@@ -141,6 +141,7 @@ type Store struct {
 
 // SetPublishValidator installs the SQL constraint check used before durable
 // publication. The catalog package only validates structural shape itself.
+// The validator runs while Store.mu is held and must not call Store methods.
 func (s *Store) SetPublishValidator(validator func(previous, next Definition) error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
