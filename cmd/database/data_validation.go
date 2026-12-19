@@ -228,7 +228,7 @@ func validateDataCatalog(directory string, report *dataValidationReport) {
 		report.Findings = append(report.Findings, dataFinding{Code: "catalog_missing", Severity: "error", Component: "catalog", Summary: "catalog is missing or not a regular file"})
 		return
 	}
-	if _, err := catalog.Open(directory); err != nil {
+	if err := catalog.Verify(directory); err != nil {
 		report.Findings = append(report.Findings, dataFinding{Code: "catalog_invalid", Severity: "error", Component: "catalog", Summary: "catalog cannot be validated"})
 	}
 	if incompleteCatalogCommit(directory) {

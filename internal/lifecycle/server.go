@@ -550,7 +550,7 @@ func validateInstanceCatalog(directory string) error {
 	if err != nil || !info.Mode().IsRegular() {
 		return errors.New("data directory has missing or invalid catalog")
 	}
-	if _, err := catalog.Open(directory); err != nil {
+	if err := catalog.Verify(directory); err != nil {
 		return fmt.Errorf("data directory has damaged catalog: %w", err)
 	}
 	return nil

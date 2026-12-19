@@ -169,10 +169,29 @@ type rowTxn interface {
 }
 
 func Open(directory string) (*Store, error) {
+	s, err := loadCatalogStore(directory)
+	if err != nil {
+		return nil, err
+	}
+	return openWithRows(s, directory)
+}
+
+// Verify validates catalog.json and durable row storage without modifying files on disk.
+func Verify(directory string) error {
+	if _, err := loadCatalogStore(directory); err != nil {
+		return err
+	}
+	if err := storage.Verify(directory); err != nil {
+		return fmt.Errorf("%w: open storage: %v", ErrCorrupt, err)
+	}
+	return nil
+}
+
+func loadCatalogStore(directory string) (*Store, error) {
 	s := &Store{path: filepath.Join(directory, "catalog.json"), definition: Definition{Namespaces: map[string]Namespace{}, Accounts: map[string]Account{}}}
 	b, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return openWithRows(s, directory)
+		return s, nil
 	}
 	if err != nil {
 		return nil, err
@@ -189,7 +208,7 @@ func Open(directory string) (*Store, error) {
 	if err := validateDefinition(s.definition); err != nil {
 		return nil, fmt.Errorf("%w: invalid catalog: %w", ErrCorrupt, err)
 	}
-	return openWithRows(s, directory)
+	return s, nil
 }
 
 // Recover removes abandoned catalog snapshots left by an interrupted commit.

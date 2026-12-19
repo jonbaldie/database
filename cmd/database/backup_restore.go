@@ -307,7 +307,7 @@ func captureBackupSource(directory string) ([]sourceBackupFile, instance.Metadat
 	if _, err := os.Stat(filepath.Join(directory, "catalog.json")); err != nil {
 		return nil, instance.Metadata{}, fmt.Errorf("invalid source catalog: %w", err)
 	}
-	if _, err := catalog.Open(directory); err != nil {
+	if err := catalog.Verify(directory); err != nil {
 		return nil, instance.Metadata{}, fmt.Errorf("invalid source catalog: %w", err)
 	}
 	files, err := readSourceFiles(directory)

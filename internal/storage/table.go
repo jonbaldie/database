@@ -282,16 +282,17 @@ func readRow(reader io.Reader) ([]string, error) {
 }
 
 func writeWALRecord(file *os.File, kind byte, namespace, table string, row []string) error {
-	payload := encodePayload(kind, namespace, table, row)
-	checksum := crc32.ChecksumIEEE(payload)
-	if err := binary.Write(file, binary.LittleEndian, uint32(len(payload))); err != nil {
-		return err
-	}
-	if err := binary.Write(file, binary.LittleEndian, checksum); err != nil {
-		return err
-	}
-	_, err := file.Write(payload)
+	_, err := file.Write(frameWALPayload(encodePayload(kind, namespace, table, row)))
 	return err
+}
+
+func frameWALPayload(payload []byte) []byte {
+	checksum := crc32.ChecksumIEEE(payload)
+	frame := make([]byte, walRecordHeaderSize+len(payload))
+	binary.LittleEndian.PutUint32(frame, uint32(len(payload)))
+	binary.LittleEndian.PutUint32(frame[4:], checksum)
+	copy(frame[walRecordHeaderSize:], payload)
+	return frame
 }
 
 func encodePayload(kind byte, namespace, table string, row []string) []byte {
