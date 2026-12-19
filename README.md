@@ -274,6 +274,25 @@ make build
 ./bin/database version
 ```
 
+### Develop in a container
+
+From the repository root, use Docker with internet access. The image includes
+the source and `bin/database` in `/workspace`. It needs no host mounts.
+
+```sh
+docker build -f dev.Dockerfile -t database-dev .
+docker run --rm database-dev ./scripts/verify-dev.sh
+```
+
+The script starts the bundled server and checks readiness, diagnostics, and
+SQL data after a restart. It also validates the query examples, checks WAL
+recovery with TLC and Go, and runs `make quality`. Keep internet access on
+for the Go tools, the Go vulnerability database, and the schema validator.
+
+Use `docker run --rm -it database-dev` for a shell. Rebuild the image after
+you edit the source on the host. Run mutation checks in a Git checkout with
+the base commit available. Release packaging requires Docker Buildx.
+
 ### OCI image
 
 Each release includes a `database-<version>-oci.tar` artifact containing

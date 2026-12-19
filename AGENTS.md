@@ -18,6 +18,12 @@ This is a single-context project using root `GLOSSARY.md` and `docs/adr/`. See `
 
 Use the `verify-database` skill to launch the server and prove user-visible behavior with evidence. Read `.agents/skills/verify-database/features/README.md` before you drive the product.
 
+For an isolated checkout, follow [Develop in a container](README.md#develop-in-a-container).
+Inside the dev image, run `./scripts/verify-dev.sh` from `/workspace`.
+The image sets `TLA2TOOLS` for the formal checks in `.agents/skills/verify-*/run`.
+Use the TLC output and the Go probe results directly. The external `/statechart`
+skill is optional for diagrams.
+
 ### Resource-safe local verification
 
 Fleet shares one 8-core macOS host with other repositories. Leave capacity for

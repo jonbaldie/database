@@ -394,15 +394,26 @@ func linuxCPUModel() string {
 	if err != nil {
 		return "unknown"
 	}
-	for _, line := range strings.Split(string(content), "\n") {
-		if strings.HasPrefix(line, "model name") {
-			parts := strings.SplitN(line, ":", 2)
-			if len(parts) == 2 {
-				return strings.TrimSpace(parts[1])
-			}
+	return parseLinuxCPUModel(string(content))
+}
+
+func parseLinuxCPUModel(cpuinfo string) string {
+	model := "unknown"
+	for record := range strings.SplitSeq(cpuinfo, "\n\n") {
+		fields := make(map[string]string)
+		for line := range strings.Lines(record) {
+			key, value, _ := strings.Cut(line, ":")
+			fields[strings.TrimSpace(key)] = strings.TrimSpace(value)
+		}
+		if name := fields["model name"]; name != "" {
+			return name
+		}
+		implementer, part := fields["CPU implementer"], fields["CPU part"]
+		if model == "unknown" && implementer != "" && part != "" {
+			model = "ARM implementer " + implementer + " part " + part
 		}
 	}
-	return "unknown"
+	return model
 }
 
 func linuxMemoryBytes() string {

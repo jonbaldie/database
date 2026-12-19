@@ -1,31 +1,34 @@
 # syntax=docker/dockerfile:1.7
 
-FROM golang:1.26.11-bookworm
+FROM golang:1.26.12-bookworm
 
-# Install development tools and system utilities
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
     ca-certificates \
     curl \
+    default-jre-headless \
     git \
     make \
+    npm \
+    perl \
     procps \
     python3 \
     && rm -rf /var/lib/apt/lists/*
 
-# Configure safe git directory for mounted workspaces
-RUN git config --global --add safe.directory /workspace
+ENV TLA2TOOLS=/opt/tla2tools.jar
+ADD --chmod=0644 --checksum=sha256:936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 \
+    https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar ${TLA2TOOLS}
+
+RUN useradd --create-home --shell /bin/bash dev && mkdir /workspace && chown dev:dev /workspace /go
+
+USER dev
 
 WORKDIR /workspace
 
-# Pre-cache Go module dependencies
-COPY go.mod go.sum ./
+COPY --chown=dev:dev go.mod go.sum ./
 RUN go mod download
 
-# Copy source files
-COPY . .
-
-# Pre-build local binary using Makefile
+COPY --chown=dev:dev . .
 RUN make build
 
 EXPOSE 3306 8080

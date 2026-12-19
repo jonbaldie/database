@@ -362,7 +362,7 @@ func TestMySQLLocksResourcesCancellationAndExplanationKeepWireContract(t *testin
 	mustQuery(t, worker, "UPDATE entries SET value = 30 WHERE id = 2")
 	blockedSQL := "/* application update */ UPDATE entries SET value = 30 WHERE id = 1"
 	blocked := queryAsync(worker, blockedSQL)
-	waitForProcessListQuery(t, observer, worker.connectionID)
+	waitForProcessListQuery(t, observer, worker.connectionID, blockedSQL)
 	snapshot := waitForLiveLockWait(t, observer, worker.connectionID)
 	statement := snapshot["statement"].(map[string]any)
 	if statement["sql"] != "UPDATE entries SET value = 30 WHERE id = 1" || statement["kind"] != "update" {

@@ -1,0 +1,17 @@
+.git
+.claude
+.serena
+.worktrees
+.env
+.env.*
+go.work
+go.work.sum
+bin
+database
+dist
+states
+report.json
+*.swp
+*.tmp
+.npmrc
+node_modules

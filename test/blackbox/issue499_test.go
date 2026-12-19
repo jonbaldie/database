@@ -31,6 +31,7 @@ func TestIssue499OversizedPacketsReportPacketTooLarge(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	db.SetMaxIdleConns(0)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

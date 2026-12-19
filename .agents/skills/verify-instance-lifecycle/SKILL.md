@@ -8,13 +8,13 @@ description: Check data-directory ownership, running markers, readiness, shutdow
 Rule: A live owner excludes another owner of the same directory. Readiness is removed when shutdown begins. A clean stop records stopped; an unclean stop retains running for recovery.
 Harm: Two servers can change one directory, clients can receive work during shutdown, or the next start can miss an unclean stop.
 
-Run `.agents/skills/verify-instance-lifecycle/run` from the repository root. It needs Python 3, Java, Go from go.mod, and the checksum-pinned TLC 1.7.4 jar installed by verify-wal-atomicity. It uses one TLC worker and at most two Go processors. A nonzero exit needs investigation.
+Run `.agents/skills/verify-instance-lifecycle/run` from the repository root. It needs Python 3, Java, Go from go.mod, and the checksum-pinned TLC 1.7.4 jar. The dev image sets `TLA2TOOLS` to this jar. Outside the image, run `verify-wal-atomicity` first to download it. It uses one TLC worker and at most two Go processors. A nonzero exit needs investigation.
 
-Read each model result with `/statechart`. Use InstanceLifecycle.tla, InstanceLifecycle.cfg, and InstanceLifecycleView.js here. Follow the installed skill instructions to produce its outputs in scratch space.
+Read the TLC output and Go probe results for each check. For optional diagrams, use the external `/statechart` skill with InstanceLifecycle.tla, InstanceLifecycle.cfg, and InstanceLifecycleView.js in scratch space.
 
 ## Coverage and sync
 
-Baseline: fc78c5417c39374ec22f9c2f4c3ea1452f7d16e1. Histories 1, 2, 3, and 5 belong to this subsystem. This check covers initialization installation and cleanup, process ownership and clean-stop parts of history 2, upgrade marker and resume rules, and shutdown readiness. Shutdown polling has a bounded model and a deterministic source probe.
+Baseline: 0615138a526bf922cf4de73c8cdde725437ed3fa. Histories 1, 2, 3, and 5 belong to this subsystem. This check covers initialization installation and cleanup, process ownership and clean-stop parts of history 2, upgrade marker and resume rules, and shutdown readiness. Shutdown polling has a bounded model and a deterministic source probe.
 
 | Source in internal/lifecycle/server.go | Check |
 | --- | --- |
@@ -39,12 +39,12 @@ Runtime readiness, clean-stop markers, and recovery classification each have a b
 
 ## Initialization and upgrade
 
-The same run command also runs run-install. Read Initialization.tla and Upgrade.tla with `/statechart`, using their matching configs and view files.
+The same run command also runs run-install. For diagrams of Initialization.tla and Upgrade.tla, use their matching configs and view files.
 
 | Source | Model or probe |
 | --- | --- |
 | internal/instance/instance.go, claimInitialization | Exclusive staging directory; real second claim rejection |
-| initializationPaths.writeStaged, commit, installStaged | Stage both files, link and unlink catalog, then link and unlink metadata |
+| initializationPaths.writeStaged, commit, installStaged | Stage the supplied catalog and metadata bytes, link and unlink catalog, then link and unlink metadata |
 | removeInstalled, discard, release | Failed metadata installation removes the owned catalog; successful installation removes the claim |
 | cmd/database/upgrade.go, prepareUpgrade | Write marker before incomplete metadata; preflight and upgrade lock are outside this model |
 | markUpgradeIncomplete, completeUpgrade | Incomplete metadata, target metadata, then marker removal |
@@ -58,7 +58,7 @@ Broken initialization cleanup must fail its source assertion and model rule. Bro
 
 ## Shutdown polling
 
-The same command runs run-polling. Read ShutdownPolling.tla, its matching current and broken configs, and ShutdownPollingView.js with `/statechart`. The model checks at most six connection attempts. A successful connection resets the failure count. Stop confirmation requires three consecutive failures. The current graph has 25 states.
+The same command runs run-polling. For diagrams, use ShutdownPolling.tla, its matching current and broken configs, and ShutdownPollingView.js. The model checks at most six connection attempts. A successful connection resets the failure count. Stop confirmation requires three consecutive failures. The current graph has 25 states.
 
 The source probe calls cmd/database/shutdown.go, waitForOnlineShutdown. A temporary overlay supplies a fake clock and connection outcomes. Two failures, one success, then three failures must take six attempts. Repeated successes must reach the 30-second deadline. Broken reset and threshold models and source overlays must fail. This tests the real polling loop with controlled dependencies. It does not test a live server drain, network timing, or whether a connection failure proves that a remote process exited.
 
