@@ -127,6 +127,11 @@ func applyWriteRequests(batch []*writeRequest, staged Definition, revision uint6
 
 func (s *Store) commitWriteBatch(previous, staged Definition, baseRevision uint64) error {
 	refreshOrderedIndexCaches(previous, &staged)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.revision != baseRevision {
+		return ErrRevisionConflict
+	}
 	if err := validatePublishedDefinition(s, previous, staged); err != nil {
 		return err
 	}
@@ -136,11 +141,6 @@ func (s *Store) commitWriteBatch(previous, staged Definition, baseRevision uint6
 	}
 	if err := prepared.commit(); err != nil {
 		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.revision != baseRevision {
-		return ErrRevisionConflict
 	}
 	if !sameSchema(s.definition, staged) {
 		if err := s.persistLocked(staged); err != nil {
