@@ -29,7 +29,8 @@ COPY --chown=dev:dev go.mod go.sum ./
 RUN go mod download
 
 COPY --chown=dev:dev . .
-RUN make build
+RUN --mount=type=cache,id=database-dev-go-build,target=/tmp/go-cache,uid=1000,gid=1000 \
+    GOCACHE=/tmp/go-cache make build
 
 EXPOSE 3306 8080
 
