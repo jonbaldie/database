@@ -17,7 +17,7 @@ func TestFormalInitialization(t *testing.T) {
 			t.Fatal("second initialization acquired claim")
 		}
 		paths := initializationPaths{directory: dir, staging: claim.staging}
-		if err := paths.writeStaged([]byte("new metadata")); err != nil {
+		if err := paths.writeStaged([]byte("catalog"), []byte("new metadata")); err != nil {
 			t.Fatal(err)
 		}
 		if conflict {
@@ -71,7 +71,7 @@ func TestFormalInitializationInterrupted(t *testing.T) {
 		t.Fatal(err)
 	}
 	paths := initializationPaths{directory: dir, staging: claim.staging}
-	if err := paths.writeStaged([]byte("metadata")); err != nil {
+	if err := paths.writeStaged([]byte("catalog"), []byte("metadata")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(claim.staging); err != nil {

@@ -41,7 +41,7 @@ From the repository root:
 
 The command runs TLC 1.7.4 and the real storage code. It needs Java 11 or later, the Go version in `go.mod`, Python 3, `shasum`, and `curl`. On first use it downloads the TLC jar to the user cache and checks its SHA-256. Set `TLA2TOOLS` to a jar with the same checksum to use it offline. The command uses no more than two processors for Go and TLC. It exits with an error if a check fails or cannot run.
 
-Read each TLC result with `/statechart`, using `WALAtomicity.tla`, `WALAtomicity.cfg`, and `WALAtomicityView.js` from this skill. Read the report and any chart before reporting the result. The complete model can exceed the chart's 500-state limit. In that case, a passing run produces a report without a chart.
+Read each TLC result. For an optional diagram, use the external `/statechart` skill with `WALAtomicity.tla`, `WALAtomicity.cfg`, and `WALAtomicityView.js` from this skill. If you use this skill, read its report and any chart. The complete model can exceed the chart's 500-state limit. In that case, a passing run produces a report without a chart.
 
 The real-code probe commits old rows `a,b` in two tables, commits a replacement with only `b`, and opens every byte prefix of the replacement WAL. Every complete-record boundary must open. Before the complete commit marker, every successful open must expose `a,b` in both tables. After the marker, both tables must expose only `b`. Partial frames may refuse to open.
 
@@ -51,7 +51,7 @@ The probe also appends a later transaction after each unfinished complete-record
 
 Both checks must pass for the marker protocol. The test-only regression commit before the marker fix opens an empty table after the complete clear record. Its expected result is the old rows. This regression was committed before the marker fix. The earlier operation-only model and prefix probe also fail on that boundary.
 
-Compare each result with the covered code and the real-code probe. A model failure needs a real-code reproduction before you report a product bug. For a probe failure, trace the code and update the model if it left out that behavior. Report each new failure and its steps. Keep each rule when it fails. If a fix changes the log format or write order, update the model and probe. Show that the rule fails on broken code. Then run this command and `/statechart` again.
+Compare each result with the covered code and the real-code probe. A model failure needs a real-code reproduction before you report a product bug. For a probe failure, trace the code and update the model if it left out that behavior. Report each new failure and its steps. Keep each rule when it fails. If a fix changes the log format or write order, update the model and probe. Show that the rule fails on broken code. Then rerun the command and regenerate any diagrams.
 
 The model covers two tables, legacy standalone operations, one replacement, and one later append transaction. Either writer can stop between record writes, before sync, after sync, or after success. Recovery buffers marked operations until commit and drops an unfinished transaction at EOF or a later begin. The expected rows come from complete writer transactions, independently of replay. The invariant compares the recovered rows with that expected state.
 
