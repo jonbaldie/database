@@ -1,13 +1,17 @@
 # syntax=docker/dockerfile:1.7
 
-FROM golang:1.26.12-bookworm
+FROM golang:1.26.12-bookworm AS toolchain
+
+FROM debian:bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
     ca-certificates \
     curl \
     default-jre-headless \
+    gcc \
     git \
+    libc6-dev \
     make \
     npm \
     perl \
@@ -15,11 +19,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     && rm -rf /var/lib/apt/lists/*
 
+COPY --from=toolchain /usr/local/go /usr/local/go
+ENV GOTOOLCHAIN=local GOPATH=/go
+ENV PATH="${GOPATH}/bin:/usr/local/go/bin:${PATH}"
+
 ENV TLA2TOOLS=/opt/tla2tools.jar
 ADD --chmod=0644 --checksum=sha256:936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 \
     https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar ${TLA2TOOLS}
 
-RUN useradd --create-home --shell /bin/bash dev && mkdir /workspace && chown dev:dev /workspace /go
+RUN useradd --create-home --shell /bin/bash dev \
+    && install -d -o dev -g dev /workspace /go /go/bin /go/src
 
 USER dev
 
