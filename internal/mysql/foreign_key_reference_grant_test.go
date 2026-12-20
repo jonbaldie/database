@@ -35,6 +35,8 @@ func TestForeignKeyReferenceRequiresGrantOnReferencedNamespace(t *testing.T) {
 		"CREATE TABLE fk (id BIGINT PRIMARY KEY, cid BIGINT, FOREIGN KEY (cid) REFERENCES secret.creds(id))",
 		"CREATE TABLE fk (id BIGINT PRIMARY KEY, cid BIGINT, FOREIGN KEY (cid) REFERENCES secret.nope(id))",
 		"CREATE TABLE fk (id BIGINT PRIMARY KEY, cid BIGINT, FOREIGN KEY (cid) REFERENCES nosuchdb.t(id))",
+		"CREATE TABLE fk (id BIGINT PRIMARY KEY, cid BIGINT, FOREIGN KEY (cid) REFERENCES SECRET.creds(id))",
+		"ALTER TABLE child ADD COLUMN extra BIGINT, ADD FOREIGN KEY (cid) REFERENCES secret.creds(id)",
 		"ALTER TABLE child ADD CONSTRAINT c FOREIGN KEY (cid) REFERENCES secret.creds(id)",
 		"ALTER TABLE child ADD FOREIGN KEY (cid) REFERENCES secret.creds(nocol)",
 	} {
@@ -45,6 +47,7 @@ func TestForeignKeyReferenceRequiresGrantOnReferencedNamespace(t *testing.T) {
 
 	for _, statement := range []string{
 		"CREATE TABLE ok_local (id BIGINT PRIMARY KEY, cid BIGINT, FOREIGN KEY (cid) REFERENCES child(id))",
+		"CREATE TABLE ok_qualified (id BIGINT PRIMARY KEY, cid BIGINT, FOREIGN KEY (cid) REFERENCES PUB.child(id))",
 		"CREATE TABLE ok_shared (id BIGINT PRIMARY KEY, cid BIGINT, FOREIGN KEY (cid) REFERENCES shared.parent(id))",
 		"ALTER TABLE child ADD FOREIGN KEY (cid) REFERENCES shared.parent(id)",
 	} {
@@ -53,7 +56,8 @@ func TestForeignKeyReferenceRequiresGrantOnReferencedNamespace(t *testing.T) {
 		}
 	}
 
-	if _, err := executeStatement(executor, "DELETE FROM secret.creds WHERE id = 1"); err != nil {
-		t.Fatalf("owner delete blocked by a foreign key from an ungranted account: %v", err)
+	owner := &textStatementExecutor{session: newTestSession(executor.server, testSessionOptions{database: "secret"})}
+	if _, err := executeStatement(owner, "DROP TABLE creds"); err != nil {
+		t.Fatalf("owner drop blocked by a foreign key from an ungranted account: %v", err)
 	}
 }
