@@ -168,10 +168,14 @@ func (e *Engine) loadLegacyCheckpoints() error {
 	return nil
 }
 
-func loadLegacyCheckpoint(reader io.Reader, current *table) error {
-	buffered := bufio.NewReader(reader)
+func loadLegacyCheckpoint(file *os.File, current *table) error {
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	limited := &io.LimitedReader{R: bufio.NewReader(file), N: info.Size()}
 	for {
-		row, err := readRow(buffered)
+		row, err := readRow(limited)
 		if err == io.EOF {
 			return nil
 		}

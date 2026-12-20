@@ -261,16 +261,22 @@ func writeRow(writer io.Writer, row []string) error {
 	return nil
 }
 
-func readRow(reader io.Reader) ([]string, error) {
+func readRow(reader *io.LimitedReader) ([]string, error) {
 	var count uint32
 	if err := binary.Read(reader, binary.LittleEndian, &count); err != nil {
 		return nil, err
+	}
+	if int64(count) > reader.N/4 {
+		return nil, io.ErrUnexpectedEOF
 	}
 	row := make([]string, count)
 	for index := range row {
 		var length uint32
 		if err := binary.Read(reader, binary.LittleEndian, &length); err != nil {
 			return nil, err
+		}
+		if int64(length) > reader.N {
+			return nil, io.ErrUnexpectedEOF
 		}
 		buffer := make([]byte, length)
 		if _, err := io.ReadFull(reader, buffer); err != nil {
