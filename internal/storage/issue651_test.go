@@ -146,12 +146,16 @@ func TestIssue651ReadRowBoundsAgainstRemainingBytes(t *testing.T) {
 		t.Fatalf("readRow exact count boundary = (%v, %v), want ([], nil)", row, err)
 	}
 
-	// Just over count boundary: 2 columns declared with only 4 bytes left (4/4 = 1 < 2).
+	// Just over count boundary: 2 columns declared with 6 bytes left (6/4 = 1 < 2, while 6/3 = 2).
 	var overCount bytes.Buffer
 	_ = binary.Write(&overCount, binary.LittleEndian, uint32(2))
-	_ = binary.Write(&overCount, binary.LittleEndian, uint32(0))
-	if _, err := readRow(&io.LimitedReader{R: &overCount, N: int64(overCount.Len())}); err != io.ErrUnexpectedEOF {
+	overCount.Write(make([]byte, 6))
+	limitedOverCount := &io.LimitedReader{R: &overCount, N: int64(overCount.Len())}
+	if _, err := readRow(limitedOverCount); err != io.ErrUnexpectedEOF {
 		t.Fatalf("readRow over count boundary err = %v, want %v", err, io.ErrUnexpectedEOF)
+	}
+	if limitedOverCount.N != 6 {
+		t.Fatalf("readRow consumed bytes past count check: remaining=%d, want 6", limitedOverCount.N)
 	}
 
 	// Exact value length boundary: 1 column of 3 bytes with exactly 3 bytes left.
@@ -169,8 +173,56 @@ func TestIssue651ReadRowBoundsAgainstRemainingBytes(t *testing.T) {
 	_ = binary.Write(&overLen, binary.LittleEndian, uint32(1))
 	_ = binary.Write(&overLen, binary.LittleEndian, uint32(4))
 	overLen.WriteString("abc")
-	if _, err := readRow(&io.LimitedReader{R: &overLen, N: int64(overLen.Len())}); err != io.ErrUnexpectedEOF {
+	limitedOverLen := &io.LimitedReader{R: &overLen, N: int64(overLen.Len())}
+	if _, err := readRow(limitedOverLen); err != io.ErrUnexpectedEOF {
 		t.Fatalf("readRow over length boundary err = %v, want %v", err, io.ErrUnexpectedEOF)
+	}
+	if limitedOverLen.N != 3 {
+		t.Fatalf("readRow consumed bytes past value length check: remaining=%d, want 3", limitedOverLen.N)
+	}
+}
+
+func TestIssue651CheckpointRowCountBoundaryAndClosedFileErrors(t *testing.T) {
+	engine := &Engine{tables: map[string]*table{
+		tableKey("app", "items"): newTable("app", "items", []string{"id"}, []string{"id"}, nil),
+	}}
+
+	// Exact rowCount boundary: 1 empty-column row needs 4 bytes (rowCount = 1 <= 4/4).
+	var exactRows bytes.Buffer
+	_ = writeCheckpointString(&exactRows, "app")
+	_ = writeCheckpointString(&exactRows, "items")
+	_ = binary.Write(&exactRows, binary.LittleEndian, uint64(1))
+	_ = binary.Write(&exactRows, binary.LittleEndian, uint32(0))
+	if err := engine.readCheckpointTable(&io.LimitedReader{R: &exactRows, N: int64(exactRows.Len())}); err != nil {
+		t.Fatalf("readCheckpointTable exact rowCount boundary: %v", err)
+	}
+
+	// Over rowCount boundary: 2 rows declared with 6 bytes left (6/4 = 1 < 2, while 6/3 = 2).
+	var overRows bytes.Buffer
+	_ = writeCheckpointString(&overRows, "app")
+	_ = writeCheckpointString(&overRows, "items")
+	_ = binary.Write(&overRows, binary.LittleEndian, uint64(2))
+	overRows.Write(make([]byte, 6))
+	limitedOverRows := &io.LimitedReader{R: &overRows, N: int64(overRows.Len())}
+	if err := engine.readCheckpointTable(limitedOverRows); err == nil || !strings.Contains(err.Error(), "row count") {
+		t.Fatalf("readCheckpointTable over rowCount err = %v, want row count error", err)
+	}
+	if limitedOverRows.N != 6 {
+		t.Fatalf("readCheckpointTable consumed bytes past row count check: remaining=%d, want 6", limitedOverRows.N)
+	}
+
+	closedFile, err := os.CreateTemp(t.TempDir(), "chk-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := closedFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyCheckpointFileDigest(closedFile, 16); err == nil {
+		t.Fatal("verifyCheckpointFileDigest succeeded on closed file")
+	}
+	if err := loadLegacyCheckpoint(closedFile, newTable("app", "items", []string{"id"}, []string{"id"}, nil)); err == nil {
+		t.Fatal("loadLegacyCheckpoint succeeded on closed file")
 	}
 }
 

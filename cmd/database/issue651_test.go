@@ -33,6 +33,9 @@ func totalBackupTarPayloadBytes(t *testing.T, archivePath string) int64 {
 }
 
 func TestIssue651BackupArchiveEnforcesTotalExtractedSizeLimit(t *testing.T) {
+	if maxBackupExtractBytes != 16<<30 {
+		t.Fatalf("default maxBackupExtractBytes = %d, want %d", maxBackupExtractBytes, int64(16<<30))
+	}
 	source := t.TempDir()
 	writeInstanceFixture(t, source)
 	archivePath := filepath.Join(t.TempDir(), "valid.tar")
@@ -72,5 +75,25 @@ func TestIssue651BackupArchiveEnforcesTotalExtractedSizeLimit(t *testing.T) {
 	}
 	if _, err := os.Stat(destination); !os.IsNotExist(err) {
 		t.Fatalf("oversized restore created target directory: %v", err)
+	}
+}
+
+func TestIssue651BackupEntryHeaderValidationCases(t *testing.T) {
+	reader := backupEntryReader{seen: map[string]bool{}}
+
+	if _, isDir, err := reader.validateHeader(&tar.Header{Name: "rows", Typeflag: tar.TypeDir, Mode: 0o700}); err != nil || !isDir {
+		t.Fatalf("directory header = (isDir=%t, err=%v), want (true, nil)", isDir, err)
+	}
+	if _, _, err := reader.validateHeader(&tar.Header{Name: "link", Typeflag: tar.TypeSymlink, Mode: 0o777, Linkname: "/etc/passwd"}); err == nil {
+		t.Fatal("symlink header accepted")
+	}
+	if _, _, err := reader.validateHeader(&tar.Header{Name: "../escape", Typeflag: tar.TypeReg, Mode: 0o600, Size: 1}); err == nil {
+		t.Fatal("unsafe path header accepted")
+	}
+	if path, isDir, err := reader.validateHeader(&tar.Header{Name: "a.txt", Typeflag: tar.TypeReg, Mode: 0o600, Size: 4}); err != nil || isDir || path != "a.txt" {
+		t.Fatalf("first regular header = (%q, %t, %v), want (a.txt, false, nil)", path, isDir, err)
+	}
+	if _, _, err := reader.validateHeader(&tar.Header{Name: "a.txt", Typeflag: tar.TypeReg, Mode: 0o600, Size: 4}); err == nil {
+		t.Fatal("duplicate header accepted")
 	}
 }
