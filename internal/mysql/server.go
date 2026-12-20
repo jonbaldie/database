@@ -1201,7 +1201,7 @@ func (s *textStatementExecutor) useDatabase(name string) {
 
 func (s *databaseSelector) use(name string) error {
 	name = identifier(name)
-	if err := s.databaseExists(name); err != nil {
+	if err := s.session.databaseExists(name); err != nil {
 		return err
 	}
 	s.database = name
@@ -4063,8 +4063,12 @@ func characterWireLength(typ characterType) uint32 {
 }
 
 // validateIdentifierLength enforces the fixed identifier ceiling, counted in
-// Unicode scalar values of the declared spelling, before any durable effect.
+// Unicode scalar values of the declared spelling, and rejects forbidden
+// control, path, and delimiter characters before any durable effect.
 func validateIdentifierLength(name string) error {
+	if hasForbiddenIdentifierCharacter(name) {
+		return sqlFailure{1103, "42000", "incorrect identifier name"}
+	}
 	if catalog.IdentifierLength(name) > catalog.IdentifierLimit {
 		return sqlFailure{1059, "42000", fmt.Sprintf("Identifier name '%s' is too long", name)}
 	}
@@ -4084,7 +4088,7 @@ func tableTarget(s *relationExecutor, parts []string, privilege string) (string,
 	}
 	// parts have already been parsed as SQL identifiers. Re-parsing would turn
 	// a literal dot or backtick in a quoted identifier into syntax.
-	if err := (&databaseSelector{s.session}).databaseExists(namespace); err != nil {
+	if err := s.session.databaseExists(namespace); err != nil {
 		return "", "", err
 	}
 	if s != nil && s.session != nil && privilege != "" {
