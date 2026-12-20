@@ -1283,7 +1283,7 @@ func createTable(s *relationExecutor, query string) error {
 	if err != nil {
 		return err
 	}
-	namespace, name, err := tableTarget(s, table.target, "SCHEMA_MANAGEMENT")
+	namespace, name, err := referencingTableTarget(s, table.target, table.constraints)
 	if err != nil {
 		return err
 	}
@@ -4097,6 +4097,14 @@ func tableTarget(s *relationExecutor, parts []string, privilege string) (string,
 		}
 	}
 	return namespace, table, nil
+}
+
+func referencingTableTarget(s *relationExecutor, parts []string, constraints []catalog.Constraint) (string, string, error) {
+	namespace, table, err := tableTarget(s, parts, "SCHEMA_MANAGEMENT")
+	if err != nil {
+		return "", "", err
+	}
+	return namespace, table, s.session.requireForeignKeyReferenceGrants(namespace, constraints)
 }
 
 func resolveTargetParts(parts []string, defaultNamespace string) (string, string, error) {
