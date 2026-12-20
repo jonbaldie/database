@@ -2,11 +2,23 @@ package storage
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 )
+
+const metaVersionHeader = "#tables-meta/v2\n"
+
+type persistedTableMeta struct {
+	Namespace string     `json:"namespace"`
+	Name      string     `json:"name"`
+	Columns   []string   `json:"columns"`
+	Primary   []string   `json:"primary,omitempty"`
+	Uniques   [][]string `json:"uniques,omitempty"`
+}
 
 // EnsureTable records schema for a table. It is idempotent and updates shape.
 func (e *Engine) EnsureTable(namespace, name string, columns, primary []string, uniques [][]string) error {
@@ -79,30 +91,18 @@ func newTable(namespace, name string, columns, primary []string, uniques [][]str
 }
 
 func (e *Engine) persistMetaLocked() error {
-	var builder strings.Builder
-	for _, current := range e.tables {
-		builder.WriteString(current.namespace)
-		builder.WriteByte('\t')
-		builder.WriteString(current.name)
-		builder.WriteByte('\t')
-		builder.WriteString(strings.Join(current.columns, ","))
-		builder.WriteByte('\t')
-		builder.WriteString(strings.Join(current.primary, ","))
-		builder.WriteByte('\t')
-		for index, unique := range current.uniques {
-			if index > 0 {
-				builder.WriteByte(';')
-			}
-			builder.WriteString(strings.Join(unique, ","))
-		}
-		builder.WriteByte('\n')
+	encoded, err := json.Marshal(sortedTableMeta(e.tables))
+	if err != nil {
+		return err
 	}
+	payload := append([]byte(metaVersionHeader), encoded...)
+	payload = append(payload, '\n')
 	temporary := rowsMetaPath(e.directory) + ".tmp"
 	file, err := os.OpenFile(temporary, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	_, writeErr := io.WriteString(file, builder.String())
+	_, writeErr := file.Write(payload)
 	if writeErr == nil {
 		writeErr = file.Sync()
 	}
@@ -119,6 +119,26 @@ func (e *Engine) persistMetaLocked() error {
 	return syncRowsDirectory(e.directory)
 }
 
+func sortedTableMeta(tables map[string]*table) []persistedTableMeta {
+	keys := make([]string, 0, len(tables))
+	for key := range tables {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	records := make([]persistedTableMeta, 0, len(keys))
+	for _, key := range keys {
+		current := tables[key]
+		records = append(records, persistedTableMeta{
+			Namespace: current.namespace,
+			Name:      current.name,
+			Columns:   current.columns,
+			Primary:   current.primary,
+			Uniques:   current.uniques,
+		})
+	}
+	return records
+}
+
 func (e *Engine) loadMeta() error {
 	content, err := os.ReadFile(rowsMetaPath(e.directory))
 	if errorsIsNotExist(err) {
@@ -127,7 +147,27 @@ func (e *Engine) loadMeta() error {
 	if err != nil {
 		return err
 	}
-	for _, line := range strings.Split(string(content), "\n") {
+	text := string(content)
+	if strings.HasPrefix(text, metaVersionHeader) {
+		return e.loadJSONMeta(content[len(metaVersionHeader):])
+	}
+	return e.loadLegacyMeta(text)
+}
+
+func (e *Engine) loadJSONMeta(data []byte) error {
+	var records []persistedTableMeta
+	if err := json.Unmarshal(data, &records); err != nil {
+		return fmt.Errorf("invalid table meta: %w", err)
+	}
+	for _, record := range records {
+		created := newTable(record.Namespace, record.Name, record.Columns, record.Primary, record.Uniques)
+		e.tables[tableKey(record.Namespace, record.Name)] = created
+	}
+	return nil
+}
+
+func (e *Engine) loadLegacyMeta(text string) error {
+	for _, line := range strings.Split(text, "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
@@ -149,23 +189,38 @@ func (e *Engine) loadMeta() error {
 
 func (e *Engine) loadLegacyCheckpoints() error {
 	for _, current := range e.tables {
-		path := rowsCheckpointPath(e.directory, current.namespace, current.name)
-		file, err := os.Open(path)
-		if errorsIsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if err := loadLegacyCheckpoint(file, current); err != nil {
-			_ = file.Close()
-			return err
-		}
-		if err := file.Close(); err != nil {
+		if err := e.loadTableLegacyCheckpoint(current); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (e *Engine) loadTableLegacyCheckpoint(current *table) error {
+	file, err := openLegacyCheckpointFile(e.directory, current.namespace, current.name)
+	if errorsIsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := loadLegacyCheckpoint(file, current); err != nil {
+		_ = file.Close()
+		return err
+	}
+	return file.Close()
+}
+
+func openLegacyCheckpointFile(directory, namespace, name string) (*os.File, error) {
+	file, err := os.Open(rowsCheckpointPath(directory, namespace, name))
+	if !errorsIsNotExist(err) {
+		return file, err
+	}
+	rawPath, ok := legacyRawCheckpointPath(directory, namespace, name)
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return os.Open(rawPath)
 }
 
 func loadLegacyCheckpoint(file *os.File, current *table) error {
@@ -276,6 +331,11 @@ func (e *Engine) DropTable(namespace, name string) error {
 func removeLegacyCheckpoint(directory, namespace, name string) error {
 	if err := os.Remove(rowsCheckpointPath(directory, namespace, name)); err != nil && !errorsIsNotExist(err) {
 		return err
+	}
+	if rawPath, ok := legacyRawCheckpointPath(directory, namespace, name); ok {
+		if err := os.Remove(rawPath); err != nil && !errorsIsNotExist(err) {
+			return err
+		}
 	}
 	return nil
 }

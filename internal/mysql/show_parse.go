@@ -113,10 +113,14 @@ func consumeShowIdentifierPart(value string) (string, string, bool) {
 		return "", "", false
 	}
 	if value[0] == '`' {
-		return parseQuotedIdentifierPart(value)
+		name, rest, ok := parseQuotedIdentifierPart(value)
+		if !ok || hasForbiddenIdentifierCharacter(name) {
+			return "", "", false
+		}
+		return name, rest, true
 	}
 	end := showIdentifierEnd(value)
-	if end == 0 {
+	if end == 0 || hasForbiddenIdentifierCharacter(value[:end]) {
 		return "", value, false
 	}
 	return value[:end], value[end:], true

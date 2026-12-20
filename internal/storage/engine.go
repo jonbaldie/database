@@ -3,9 +3,12 @@
 package storage
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -163,7 +166,15 @@ func rowsMetaPath(directory string) string {
 }
 
 func rowsCheckpointPath(directory, namespace, name string) string {
-	return filepath.Join(directory, "rows", namespace+"."+name+".chk")
+	digest := sha256.Sum256([]byte(tableKey(namespace, name)))
+	return filepath.Join(directory, "rows", hex.EncodeToString(digest[:])+".chk")
+}
+
+func legacyRawCheckpointPath(directory, namespace, name string) (string, bool) {
+	if strings.ContainsAny(namespace+name, "/\\\x00") {
+		return "", false
+	}
+	return filepath.Join(rowsWalDirectory(directory), namespace+"."+name+".chk"), true
 }
 
 func rowsGlobalCheckpointPath(directory string) string {

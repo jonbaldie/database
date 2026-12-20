@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"strings"
+	"unicode"
 
 	"github.com/jonbaldie/database/internal/catalog"
 )
@@ -95,10 +96,29 @@ func (p *qualifiedIdentifierParser) consumeQuotedSeparator() bool {
 }
 
 func parseIdentifierPart(value string) (string, string, bool) {
+	var (
+		name      string
+		remainder string
+		ok        bool
+	)
 	if value[0] == '`' {
-		return parseQuotedIdentifierPart(value)
+		name, remainder, ok = parseQuotedIdentifierPart(value)
+	} else {
+		name, remainder, ok = parseBareIdentifierPart(value)
 	}
-	return parseBareIdentifierPart(value)
+	if !ok || hasForbiddenIdentifierCharacter(name) {
+		return "", "", false
+	}
+	return name, remainder, true
+}
+
+func hasForbiddenIdentifierCharacter(name string) bool {
+	for _, r := range name {
+		if unicode.IsControl(r) || r == '/' || r == '\\' || r == ',' || r == ';' {
+			return true
+		}
+	}
+	return false
 }
 
 func parseQuotedIdentifierPart(value string) (string, string, bool) {
