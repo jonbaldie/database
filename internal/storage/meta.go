@@ -91,10 +91,12 @@ func newTable(namespace, name string, columns, primary []string, uniques [][]str
 }
 
 func (e *Engine) persistMetaLocked() error {
-	payload, err := encodeTableMeta(e.tables)
+	encoded, err := json.Marshal(sortedTableMeta(e.tables))
 	if err != nil {
 		return err
 	}
+	payload := append([]byte(metaVersionHeader), encoded...)
+	payload = append(payload, '\n')
 	temporary := rowsMetaPath(e.directory) + ".tmp"
 	file, err := os.OpenFile(temporary, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -117,7 +119,7 @@ func (e *Engine) persistMetaLocked() error {
 	return syncRowsDirectory(e.directory)
 }
 
-func encodeTableMeta(tables map[string]*table) ([]byte, error) {
+func sortedTableMeta(tables map[string]*table) []persistedTableMeta {
 	keys := make([]string, 0, len(tables))
 	for key := range tables {
 		keys = append(keys, key)
@@ -134,14 +136,7 @@ func encodeTableMeta(tables map[string]*table) ([]byte, error) {
 			Uniques:   current.uniques,
 		})
 	}
-	encoded, err := json.Marshal(records)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]byte, 0, len(metaVersionHeader)+len(encoded)+1)
-	out = append(out, metaVersionHeader...)
-	out = append(out, encoded...)
-	return append(out, '\n'), nil
+	return records
 }
 
 func (e *Engine) loadMeta() error {

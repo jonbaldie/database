@@ -142,7 +142,55 @@ func TestIssue648LegacyCheckpointPathConfinedToRowsDirectory(t *testing.T) {
 		t.Fatalf("rowsCheckpointPath escaped rows dir: %q", path)
 	}
 	if _, ok := legacyRawCheckpointPath(directory, "scratch", "/../../canary"); ok {
-		t.Fatal("legacyRawCheckpointPath accepted path traversal")
+		t.Fatal("legacyRawCheckpointPath accepted path traversal in table name")
+	}
+	if _, ok := legacyRawCheckpointPath(directory, "../scratch", "items"); ok {
+		t.Fatal("legacyRawCheckpointPath accepted path traversal in namespace")
+	}
+	if _, ok := legacyRawCheckpointPath(directory, "scratch", `a\b`); ok {
+		t.Fatal("legacyRawCheckpointPath accepted backslash")
+	}
+
+	// Deterministic sorted meta order across tables.
+	records := sortedTableMeta(map[string]*table{
+		tableKey("app", "zeta"):  newTable("app", "zeta", []string{"id"}, nil, nil),
+		tableKey("app", "alpha"): newTable("app", "alpha", []string{"id"}, nil, nil),
+	})
+	if len(records) != 2 || records[0].Name != "alpha" || records[1].Name != "zeta" {
+		t.Fatalf("sortedTableMeta order = %+v, want [alpha zeta]", records)
+	}
+
+	// Non-empty directory blocking raw legacy checkpoint removal must return an error.
+	blockedDir := t.TempDir()
+	blockedEngine := openCheckpointTestEngine(t, blockedDir)
+	rawDir := filepath.Join(rowsWalDirectory(blockedDir), "app.items.chk")
+	if err := os.MkdirAll(rawDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rawDir, "keep"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeLegacyCheckpoint(blockedDir, "app", "items"); err == nil {
+		t.Fatal("removeLegacyCheckpoint succeeded despite non-empty raw checkpoint dir")
+	}
+	if err := blockedEngine.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unreadable legacy checkpoint file must propagate Open error.
+	unreadableDir := t.TempDir()
+	unreadableEngine := openCheckpointTestEngine(t, unreadableDir)
+	if err := unreadableEngine.Close(); err != nil {
+		t.Fatal(err)
+	}
+	unreadablePath := rowsCheckpointPath(unreadableDir, "app", "items")
+	if err := os.WriteFile(unreadablePath, []byte("data"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(unreadablePath, 0o600) })
+	if bad, err := Open(unreadableDir); err == nil {
+		_ = bad.Close()
+		t.Fatal("Open succeeded on unreadable legacy checkpoint")
 	}
 
 	engine, err := Open(directory)

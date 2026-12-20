@@ -87,8 +87,10 @@ func TestIssue648QuotedIdentifiersRejectControlPathAndDelimiterCharacters(t *tes
 				t.Errorf("accepted forbidden %s identifier in %q", tc.label, query)
 			}
 		}
-		if err := validateIdentifierLength(tc.name); err == nil {
-			t.Errorf("validateIdentifierLength accepted forbidden %s name %q", tc.label, tc.name)
+		err := validateIdentifierLength(tc.name)
+		failure, isFailure := err.(sqlFailure)
+		if !isFailure || failure.code != 1103 {
+			t.Errorf("validateIdentifierLength(%q) = %v, want sqlFailure code 1103", tc.name, err)
 		}
 		if _, ok := singleIdentifier(tc.name); ok {
 			t.Errorf("singleIdentifier accepted forbidden bare %s name %q", tc.label, tc.name)
@@ -101,6 +103,15 @@ func TestIssue648QuotedIdentifiersRejectControlPathAndDelimiterCharacters(t *tes
 		if _, _, ok := consumeShowIdentifierPart(bare); ok {
 			t.Errorf("consumeShowIdentifierPart accepted forbidden bare identifier %q", bare)
 		}
+	}
+	if name, rest, ok := consumeShowIdentifierPart("`my.db` tail"); !ok || name != "my.db" || rest != " tail" {
+		t.Fatalf("consumeShowIdentifierPart valid quoted = (%q, %q, %t), want (my.db, ' tail', true)", name, rest, ok)
+	}
+	if _, _, ok := consumeShowIdentifierPart("`unclosed"); ok {
+		t.Fatal("consumeShowIdentifierPart accepted unclosed quoted identifier")
+	}
+	if _, _, ok := consumeShowIdentifierPart(".leadingdot"); ok {
+		t.Fatal("consumeShowIdentifierPart accepted leading dot")
 	}
 
 	// Valid quoted identifiers with dots, spaces, escaped backticks, and Unicode stay accepted.

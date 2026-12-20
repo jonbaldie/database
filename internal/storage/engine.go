@@ -171,15 +171,10 @@ func rowsCheckpointPath(directory, namespace, name string) string {
 }
 
 func legacyRawCheckpointPath(directory, namespace, name string) (string, bool) {
-	if strings.ContainsAny(namespace, "/\\\x00") || strings.ContainsAny(name, "/\\\x00") {
+	if strings.ContainsAny(namespace+name, "/\\\x00") {
 		return "", false
 	}
-	rowsDir := rowsWalDirectory(directory)
-	candidate := filepath.Join(rowsDir, namespace+"."+name+".chk")
-	if filepath.Dir(candidate) != rowsDir {
-		return "", false
-	}
-	return candidate, true
+	return filepath.Join(rowsWalDirectory(directory), namespace+"."+name+".chk"), true
 }
 
 func rowsGlobalCheckpointPath(directory string) string {
