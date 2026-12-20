@@ -81,6 +81,13 @@ func likeMatchRunes(value, pattern []rune, escape rune, fold bool, session *sess
 	tokens := tokenizeLikePattern(pattern, escape)
 
 	valueLength := len(value)
+	// Folded comparison keys for the value never change across pattern rows,
+	// so build them once, and only when a folded comparison actually needs
+	// one. A pattern whose literal cells all match exactly never allocates.
+	var foldKeys *likeFoldKeys
+	if fold && hasLikeLiteral(tokens) {
+		foldKeys = &likeFoldKeys{}
+	}
 	previous := make([]bool, valueLength+1)
 	current := make([]bool, valueLength+1)
 	previous[0] = true
@@ -91,10 +98,19 @@ func likeMatchRunes(value, pattern []rune, escape rune, fold bool, session *sess
 			}
 		}
 		clear(current)
-		applyLikeToken(token, value, valueLength, previous, current, fold)
+		applyLikeToken(token, value, foldKeys, valueLength, previous, current, fold)
 		previous, current = current, previous
 	}
 	return previous[valueLength], nil
+}
+
+func hasLikeLiteral(tokens []likeToken) bool {
+	for _, token := range tokens {
+		if token.kind == likeLiteral {
+			return true
+		}
+	}
+	return false
 }
 
 func tokenizeLikePattern(pattern []rune, escape rune) []likeToken {
@@ -118,10 +134,10 @@ func tokenizeLikePattern(pattern []rune, escape rune) []likeToken {
 	return tokens
 }
 
-func applyLikeToken(token likeToken, value []rune, valueLength int, previous, current []bool, fold bool) {
+func applyLikeToken(token likeToken, value []rune, foldKeys *likeFoldKeys, valueLength int, previous, current []bool, fold bool) {
 	switch token.kind {
 	case likeLiteral:
-		fillLikeLiteralRow(token.literal, value, valueLength, previous, current, fold)
+		fillLikeLiteralRow(token.literal, value, foldKeys, valueLength, previous, current, fold)
 	case likeSingle:
 		fillLikeSingleRow(valueLength, previous, current)
 	case likeAny:
@@ -129,10 +145,39 @@ func applyLikeToken(token likeToken, value []rune, valueLength int, previous, cu
 	}
 }
 
-func fillLikeLiteralRow(want rune, value []rune, valueLength int, previous, current []bool, fold bool) {
-	for valueIndex := 1; valueIndex <= valueLength; valueIndex++ {
-		current[valueIndex] = previous[valueIndex-1] && likeRuneEqual(value[valueIndex-1], want, fold)
+func fillLikeLiteralRow(want rune, value []rune, foldKeys *likeFoldKeys, valueLength int, previous, current []bool, fold bool) {
+	var wantKey string
+	if fold {
+		wantKey = characterComparisonKey(defaultStringType, string(want))
 	}
+	for valueIndex := 1; valueIndex <= valueLength; valueIndex++ {
+		if !previous[valueIndex-1] {
+			continue
+		}
+		if value[valueIndex-1] == want {
+			current[valueIndex] = true
+		} else if fold {
+			current[valueIndex] = foldKeys.keyAt(value, valueIndex-1) == wantKey
+		}
+	}
+}
+
+// likeFoldKeys caches folded comparison keys for one value, built on first
+// use so exact-match-only patterns never pay for normalization.
+type likeFoldKeys struct {
+	keys  []string
+	built bool
+}
+
+func (f *likeFoldKeys) keyAt(value []rune, index int) string {
+	if !f.built {
+		f.keys = make([]string, len(value))
+		for i, r := range value {
+			f.keys[i] = characterComparisonKey(defaultStringType, string(r))
+		}
+		f.built = true
+	}
+	return f.keys[index]
 }
 
 func fillLikeSingleRow(valueLength int, previous, current []bool) {
@@ -146,13 +191,6 @@ func fillLikeAnyRow(valueLength int, previous, current []bool) {
 	for valueIndex := 1; valueIndex <= valueLength; valueIndex++ {
 		current[valueIndex] = previous[valueIndex] || current[valueIndex-1]
 	}
-}
-
-func likeRuneEqual(left, right rune, fold bool) bool {
-	if left == right || !fold {
-		return left == right
-	}
-	return characterComparisonKey(defaultStringType, string(left)) == characterComparisonKey(defaultStringType, string(right))
 }
 
 func mysqlLike(value, pattern string) bool {
