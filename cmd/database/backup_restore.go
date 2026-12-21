@@ -1174,11 +1174,13 @@ func installRestoreStaging(staging, directory string, existed bool) error {
 
 func restorePath(directory, name string) (string, error) {
 	cleanName := filepath.Clean(filepath.FromSlash(name))
-	if cleanName == "." || filepath.IsAbs(cleanName) || strings.HasPrefix(cleanName, ".."+string(filepath.Separator)) {
+	if !filepath.IsLocal(cleanName) {
 		return "", errors.New("unsafe backup path")
 	}
-	if directory == "" {
-		return cleanName, nil
+	target := filepath.Join(directory, cleanName)
+	relative, err := filepath.Rel(directory, target)
+	if err != nil || relative == "." || !filepath.IsLocal(relative) {
+		return "", errors.New("unsafe backup path")
 	}
-	return filepath.Join(directory, cleanName), nil
+	return target, nil
 }
