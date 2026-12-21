@@ -4,10 +4,12 @@ import (
 	"archive/tar"
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -309,6 +311,130 @@ func TestRestoreRejectsUnsafeArtifact(t *testing.T) {
 	assertOperatorFailure(t, []string{"restore", "--backup", archive, "--data-directory", filepath.Join(t.TempDir(), "restored")}, "restore", "operation_failed", 1)
 }
 
+func TestRestorePathContainment(t *testing.T) {
+	baseDir := t.TempDir()
+	rejected := []string{"..", "x/../..", "a/../..", "../a", "/abs", ".", ""}
+	accepted := []struct {
+		name string
+		want string
+	}{
+		{name: "a/b", want: filepath.Join("a", "b")},
+		{name: "a/./b", want: filepath.Join("a", "b")},
+		{name: "..foo", want: "..foo"},
+	}
+
+	for _, dirCase := range []struct {
+		label string
+		dir   string
+	}{
+		{label: "non-empty-dir", dir: baseDir},
+		{label: "empty-dir", dir: ""},
+		{label: "root-dir", dir: string(filepath.Separator)},
+	} {
+		t.Run(dirCase.label, func(t *testing.T) {
+			for _, name := range rejected {
+				got, err := restorePath(dirCase.dir, name)
+				if err == nil || err.Error() != "unsafe backup path" || got != "" {
+					t.Fatalf("restorePath(%q, %q) = (%q, %v), want (\"\", unsafe backup path)", dirCase.dir, name, got, err)
+				}
+			}
+			for _, tc := range accepted {
+				want := tc.want
+				if dirCase.dir != "" {
+					want = filepath.Join(dirCase.dir, tc.want)
+				}
+				got, err := restorePath(dirCase.dir, tc.name)
+				if err != nil || got != want {
+					t.Fatalf("restorePath(%q, %q) = (%q, %v), want (%q, nil)", dirCase.dir, tc.name, got, err, want)
+				}
+			}
+		})
+	}
+
+	if got, err := restorePath("..", ".."); err == nil || err.Error() != "unsafe backup path" || got != "" {
+		t.Fatalf("restorePath(\"..\", \"..\") = (%q, %v), want (\"\", unsafe backup path)", got, err)
+	}
+}
+
+func TestRestoreAndInspectRejectParentDirectoryEntries(t *testing.T) {
+	source := t.TempDir()
+	writeBackupFixture(t, filepath.Join(source, "record.txt"), "preserved")
+	writeInstanceFixture(t, source)
+	validArchive := filepath.Join(t.TempDir(), "valid.tar")
+	if err := createBackup(source, validArchive); err != nil {
+		t.Fatalf("create valid backup: %v", err)
+	}
+
+	cases := []struct {
+		name   string
+		header *tar.Header
+		body   []byte
+	}{
+		{
+			name:   "regular-file-parent",
+			header: &tar.Header{Name: "..", Typeflag: tar.TypeReg, Mode: 0o600, Size: int64(len("outside"))},
+			body:   []byte("outside"),
+		},
+		{
+			name:   "directory-parent",
+			header: &tar.Header{Name: "..", Typeflag: tar.TypeDir, Mode: 0o700},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			archive := filepath.Join(t.TempDir(), tc.name+".tar")
+			writeArchiveWithLeadingEntry(t, archive, tc.header, tc.body, validArchive)
+
+			tempRoot := t.TempDir()
+			t.Setenv("TMPDIR", tempRoot)
+			destParent := t.TempDir()
+			destination := filepath.Join(destParent, "restored")
+
+			restoreResult, restoreCode := operatorResultForTest(t, []string{
+				"restore", "--backup", archive, "--data-directory", destination, "--result=json",
+			})
+			if restoreCode != 5 || restoreResult["exit_class"] != "invalid_artifact" {
+				t.Fatalf("restore = (code=%d, result=%#v), want code=5 invalid_artifact", restoreCode, restoreResult)
+			}
+			restoreDiag, _ := restoreResult["diagnostic"].(string)
+			if restoreDiag != "unsafe backup path" {
+				t.Fatalf("restore diagnostic = %q, want %q", restoreDiag, "unsafe backup path")
+			}
+			if strings.Contains(restoreDiag, tempRoot) || strings.Contains(restoreDiag, ".database-backup-read-") || strings.Contains(restoreDiag, ".database-restore-") {
+				t.Fatalf("restore diagnostic leaked staging path: %q", restoreDiag)
+			}
+			if entries, err := os.ReadDir(destParent); err != nil || len(entries) != 0 {
+				t.Fatalf("destination parent after rejected restore: entries=%v err=%v", entries, err)
+			}
+			if entries, err := os.ReadDir(tempRoot); err != nil || len(entries) != 0 {
+				t.Fatalf("temp root after rejected restore: entries=%v err=%v", entries, err)
+			}
+
+			inspectResult, inspectCode := operatorResultForTest(t, []string{
+				"backup", "inspect", "--backup", archive, "--result=json",
+			})
+			if inspectCode != 5 || inspectResult["exit_class"] != "invalid_artifact" {
+				t.Fatalf("backup inspect = (code=%d, result=%#v), want code=5 invalid_artifact", inspectCode, inspectResult)
+			}
+			if inspectDiag, _ := inspectResult["diagnostic"].(string); inspectDiag != "unsafe backup path" {
+				t.Fatalf("backup inspect diagnostic = %q, want %q", inspectDiag, "unsafe backup path")
+			}
+
+			upgradeResult, upgradeCode := operatorResultForTest(t, []string{
+				"upgrade", "--data-directory", source, "--backup", archive, "--target-version", "0.1.1", "--yes", "--result=json",
+			})
+			if upgradeCode != 3 || upgradeResult["exit_class"] != "precondition" {
+				t.Fatalf("upgrade = (code=%d, result=%#v), want code=3 precondition", upgradeCode, upgradeResult)
+			}
+			upgradeDiag, _ := upgradeResult["diagnostic"].(string)
+			if upgradeDiag != "invalid matching backup: unsafe backup path" {
+				t.Fatalf("upgrade diagnostic = %q, want %q", upgradeDiag, "invalid matching backup: unsafe backup path")
+			}
+		})
+	}
+}
+
 func TestRestoreRejectsMalformedArtifact(t *testing.T) {
 	archive := filepath.Join(t.TempDir(), "malformed.tar")
 	writeBackupFixture(t, archive, "not a tar archive")
@@ -562,6 +688,52 @@ func operatorResultForTest(t *testing.T, args []string) (map[string]any, int) {
 		t.Fatalf("%v lacks operation identity: %#v", args, result)
 	}
 	return result, code
+}
+
+func writeArchiveWithLeadingEntry(t *testing.T, path string, leading *tar.Header, body []byte, baseArchive string) {
+	t.Helper()
+	output, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatalf("open archive: %v", err)
+	}
+	writer := tar.NewWriter(output)
+	if err := writer.WriteHeader(leading); err != nil {
+		t.Fatalf("write leading header: %v", err)
+	}
+	if len(body) > 0 {
+		if _, err := writer.Write(body); err != nil {
+			t.Fatalf("write leading body: %v", err)
+		}
+	}
+	input, err := os.Open(baseArchive)
+	if err != nil {
+		t.Fatalf("open base archive: %v", err)
+	}
+	reader := tar.NewReader(input)
+	for {
+		header, err := reader.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read base archive: %v", err)
+		}
+		if err := writer.WriteHeader(header); err != nil {
+			t.Fatalf("copy header: %v", err)
+		}
+		if _, err := io.Copy(writer, reader); err != nil {
+			t.Fatalf("copy payload: %v", err)
+		}
+	}
+	if err := input.Close(); err != nil {
+		t.Fatalf("close base archive: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close tar writer: %v", err)
+	}
+	if err := output.Close(); err != nil {
+		t.Fatalf("close archive file: %v", err)
+	}
 }
 
 func writeUnsafeArchive(t *testing.T, path string) {
