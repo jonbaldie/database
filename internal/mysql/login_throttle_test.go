@@ -210,18 +210,18 @@ func TestLoginThrottleEvictionKeepsPendingWindow(t *testing.T) {
 	throttle.now = func() time.Time { return frozen }
 	throttle.sleep = func(time.Duration) {}
 	throttle.maxTracked = 2
-	throttle.recordFailure("decayed")
-	// Age both past the idle reset, so only the pending window can
-	// protect "live" from eviction.
-	throttle.lastFailure["decayed"] = frozen.Add(-loginThrottleIdleReset - time.Second)
-	throttle.recordFailure("live")
-	throttle.lastFailure["live"] = frozen.Add(-loginThrottleIdleReset - time.Second)
-	throttle.nextAllowed["live"] = frozen.Add(time.Minute)
+	// "aaa" sorts before "zzz", so the pending-window check is what
+	// protects it: without it the sorted scan evicts "aaa" first.
+	throttle.recordFailure("zzz")
+	throttle.lastFailure["zzz"] = frozen.Add(-loginThrottleIdleReset - time.Second)
+	throttle.recordFailure("aaa")
+	throttle.lastFailure["aaa"] = frozen.Add(-loginThrottleIdleReset - time.Second)
+	throttle.nextAllowed["aaa"] = frozen.Add(time.Minute)
 	throttle.recordFailure("new")
-	if _, ok := throttle.failures["live"]; !ok {
-		t.Fatal("live username with a pending window was evicted")
+	if _, ok := throttle.failures["aaa"]; !ok {
+		t.Fatal("username with a pending window was evicted")
 	}
-	if _, ok := throttle.failures["decayed"]; ok {
+	if _, ok := throttle.failures["zzz"]; ok {
 		t.Fatal("decayed username was not evicted")
 	}
 	if _, ok := throttle.failures["new"]; !ok {
@@ -244,6 +244,212 @@ func TestLoginThrottleConcurrentUse(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestLoginThrottleConstants(t *testing.T) {
+	if loginThrottleBaseDelay != 100*time.Millisecond {
+		t.Fatalf("base delay = %s, want 100ms", loginThrottleBaseDelay)
+	}
+	if loginThrottleMaxDelay != 30*time.Second {
+		t.Fatalf("max delay = %s, want 30s", loginThrottleMaxDelay)
+	}
+	if loginThrottleIdleReset != 5*time.Minute {
+		t.Fatalf("idle reset = %s, want 5m", loginThrottleIdleReset)
+	}
+	if loginThrottleMaxTracked != 1024 {
+		t.Fatalf("max tracked = %d, want 1024", loginThrottleMaxTracked)
+	}
+	throttle := newLoginThrottle()
+	if throttle.now == nil || throttle.sleep == nil {
+		t.Fatal("new throttle must install clock and sleep")
+	}
+}
+
+func TestLoginThrottleDelayForHugeFailureCountStaysCapped(t *testing.T) {
+	throttle := newLoginThrottle()
+	if got := throttle.delayFor(1000); got != loginThrottleMaxDelay {
+		t.Fatalf("delayFor(1000) = %s, want %s", got, loginThrottleMaxDelay)
+	}
+}
+
+func TestLoginThrottleIdleResetBoundary(t *testing.T) {
+	throttle, clock := fakeThrottle(t)
+	throttle.recordFailure("admin")
+	clock.Add(loginThrottleIdleReset.Nanoseconds())
+	throttle.wait("admin")
+	if got := throttle.failures["admin"]; got != 1 {
+		t.Fatalf("at exactly the idle reset failures = %d, want 1", got)
+	}
+	clock.Add(time.Nanosecond.Nanoseconds())
+	throttle.wait("admin")
+	if got := throttle.failures["admin"]; got != 0 {
+		t.Fatalf("past the idle reset failures = %d, want 0", got)
+	}
+}
+
+func TestLoginThrottleHorizonCapAppliesOnFrozenClock(t *testing.T) {
+	throttle := newLoginThrottle()
+	frozen := time.Now()
+	throttle.now = func() time.Time { return frozen }
+	var sleeps []time.Duration
+	throttle.sleep = func(d time.Duration) { sleeps = append(sleeps, d) }
+	for i := 0; i < 10; i++ {
+		throttle.recordFailure("admin")
+	}
+	// Reservations stack against the frozen clock until the horizon
+	// cap clamps one wait to exactly one maximum delay.
+	for range 12 {
+		throttle.wait("admin")
+	}
+	seenCap := false
+	for _, slept := range sleeps {
+		if slept == loginThrottleMaxDelay {
+			seenCap = true
+		}
+		if slept > loginThrottleMaxDelay {
+			t.Fatalf("wait slept %s, beyond the maximum delay", slept)
+		}
+	}
+	if !seenCap {
+		t.Fatalf("no wait hit the horizon cap, sleeps = %v", sleeps)
+	}
+}
+
+func TestLoginThrottleWaitReservesNextAllowed(t *testing.T) {
+	throttle := newLoginThrottle()
+	frozen := time.Now()
+	throttle.now = func() time.Time { return frozen }
+	throttle.sleep = func(time.Duration) {}
+	// A first attempt reserves nothing: release is now itself.
+	throttle.wait("fresh")
+	if _, ok := throttle.nextAllowed["fresh"]; ok {
+		t.Fatal("first attempt reserved a nextAllowed entry")
+	}
+	throttle.recordFailure("admin")
+	throttle.recordFailure("admin")
+	throttle.wait("admin")
+	if got, ok := throttle.nextAllowed["admin"]; !ok || !got.Equal(frozen.Add(200*time.Millisecond)) {
+		t.Fatalf("nextAllowed[admin] = %v, %v, want %v", got, ok, frozen.Add(200*time.Millisecond))
+	}
+}
+
+func TestLoginThrottleWaitSleepsOnlyForPositiveDelay(t *testing.T) {
+	throttle := newLoginThrottle()
+	throttle.now = func() time.Time { return time.Now() }
+	var slept []time.Duration
+	throttle.sleep = func(d time.Duration) { slept = append(slept, d) }
+	throttle.wait("fresh")
+	if len(slept) != 0 {
+		t.Fatalf("first attempt slept %v, want no sleep", slept)
+	}
+	throttle.baseDelay = time.Nanosecond
+	throttle.recordFailure("admin")
+	throttle.wait("admin")
+	if len(slept) != 1 || slept[0] != time.Nanosecond {
+		t.Fatalf("one-nanosecond delay slept %v, want [1ns]", slept)
+	}
+}
+
+func TestLoginThrottleEvictionIdleBoundary(t *testing.T) {
+	throttle := newLoginThrottle()
+	frozen := time.Now()
+	throttle.now = func() time.Time { return frozen }
+	throttle.sleep = func(time.Duration) {}
+	throttle.maxTracked = 1
+	throttle.recordFailure("old")
+	// Exactly at the idle reset the entry is still live.
+	throttle.lastFailure["old"] = frozen.Add(-loginThrottleIdleReset)
+	throttle.recordFailure("new")
+	if _, ok := throttle.failures["new"]; ok {
+		t.Fatal("new username tracked at the exact idle-reset boundary")
+	}
+	throttle.lastFailure["old"] = frozen.Add(-loginThrottleIdleReset - time.Nanosecond)
+	throttle.recordFailure("new")
+	if _, ok := throttle.failures["new"]; !ok {
+		t.Fatal("new username not tracked past the idle-reset boundary")
+	}
+}
+
+func TestLoginThrottleEvictionAllowsPastWindow(t *testing.T) {
+	throttle := newLoginThrottle()
+	frozen := time.Now()
+	throttle.now = func() time.Time { return frozen }
+	throttle.sleep = func(time.Duration) {}
+	throttle.maxTracked = 1
+	throttle.recordFailure("old")
+	throttle.lastFailure["old"] = frozen.Add(-loginThrottleIdleReset - time.Second)
+	// A window that has already passed does not protect the entry.
+	throttle.nextAllowed["old"] = frozen.Add(-time.Minute)
+	throttle.recordFailure("new")
+	if _, ok := throttle.failures["new"]; !ok {
+		t.Fatal("new username not tracked when the only entry had a past window")
+	}
+}
+
+func TestLoginThrottleEvictionIsDeterministic(t *testing.T) {
+	throttle := newLoginThrottle()
+	frozen := time.Now()
+	throttle.now = func() time.Time { return frozen }
+	throttle.sleep = func(time.Duration) {}
+	throttle.maxTracked = 3
+	for _, username := range []string{"b", "a", "c"} {
+		throttle.recordFailure(username)
+	}
+	// "a" is protected by a pending window; "b" and "c" decayed.
+	// The sorted scan evicts "b", the first evictable username.
+	throttle.lastFailure["a"] = frozen.Add(-loginThrottleIdleReset - time.Second)
+	throttle.nextAllowed["a"] = frozen.Add(time.Minute)
+	throttle.lastFailure["b"] = frozen.Add(-loginThrottleIdleReset - time.Second)
+	throttle.lastFailure["c"] = frozen.Add(-loginThrottleIdleReset - time.Second)
+	throttle.recordFailure("new")
+	if _, ok := throttle.failures["b"]; ok {
+		t.Fatal("first evictable username was not evicted")
+	}
+	for _, username := range []string{"a", "c", "new"} {
+		if _, ok := throttle.failures[username]; !ok {
+			t.Fatalf("%s was unexpectedly evicted", username)
+		}
+	}
+}
+
+func TestLoginThrottleEvictionScansPastRecentEntries(t *testing.T) {
+	throttle := newLoginThrottle()
+	frozen := time.Now()
+	throttle.now = func() time.Time { return frozen }
+	throttle.sleep = func(time.Duration) {}
+	throttle.maxTracked = 2
+	// "a" sorts first and failed recently; "z" decayed. The scan must
+	// pass over "a" and evict "z" instead of stopping at "a".
+	throttle.recordFailure("a")
+	throttle.recordFailure("z")
+	throttle.lastFailure["z"] = frozen.Add(-loginThrottleIdleReset - time.Second)
+	throttle.recordFailure("new")
+	if _, ok := throttle.failures["z"]; ok {
+		t.Fatal("decayed username was not evicted past a recent entry")
+	}
+	if _, ok := throttle.failures["a"]; !ok {
+		t.Fatal("recent username was evicted")
+	}
+	if _, ok := throttle.failures["new"]; !ok {
+		t.Fatal("new username was not tracked")
+	}
+}
+
+func TestLoginThrottleSuccessClearsAllState(t *testing.T) {
+	throttle := newLoginThrottle()
+	throttle.failures["admin"] = 3
+	throttle.nextAllowed["admin"] = time.Now().Add(time.Minute)
+	throttle.lastFailure["admin"] = time.Now()
+	throttle.recordSuccess("admin")
+	if _, ok := throttle.failures["admin"]; ok {
+		t.Fatal("failures not cleared on success")
+	}
+	if _, ok := throttle.nextAllowed["admin"]; ok {
+		t.Fatal("nextAllowed not cleared on success")
+	}
+	if _, ok := throttle.lastFailure["admin"]; ok {
+		t.Fatal("lastFailure not cleared on success")
+	}
 }
 
 func TestLoginThrottleNilReceiverIsNoOp(t *testing.T) {

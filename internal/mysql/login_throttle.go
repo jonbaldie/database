@@ -1,6 +1,8 @@
 package mysql
 
 import (
+	"maps"
+	"slices"
 	"sync"
 	"time"
 )
@@ -150,10 +152,11 @@ func (t *loginThrottle) clearLocked(username string) {
 // evictExpiredLocked drops one username whose throttle has decayed:
 // quiet for longer than the idle reset and with no pending delay window.
 // Making room for an invented name never resets a username that failed
-// recently. It reports whether anything was evicted.
+// recently. Usernames are scanned in sorted order so the victim is
+// deterministic. It reports whether anything was evicted.
 func (t *loginThrottle) evictExpiredLocked(now time.Time) bool {
-	for username, last := range t.lastFailure {
-		if now.Sub(last) <= t.idleReset {
+	for _, username := range slices.Sorted(maps.Keys(t.lastFailure)) {
+		if now.Sub(t.lastFailure[username]) <= t.idleReset {
 			continue
 		}
 		if release, ok := t.nextAllowed[username]; ok && release.After(now) {
