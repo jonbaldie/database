@@ -1,9 +1,11 @@
 package lifecycle
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -335,6 +337,135 @@ func TestDiagnosticsMethodsAndMetricsAreBounded(t *testing.T) {
 		if strings.Contains(text, prohibited) {
 			t.Fatalf("metrics contain prohibited identifier %q: %q", prohibited, text)
 		}
+	}
+}
+
+func TestDiagnosticsServerSetsFixedTimeouts(t *testing.T) {
+	diag, _, err := startDiagnostics("127.0.0.1:0", newHealth(), nil)
+	if err != nil {
+		t.Fatalf("startDiagnostics: %v", err)
+	}
+	defer diag.close()
+
+	if diag.server.ReadHeaderTimeout != 5*time.Second {
+		t.Errorf("ReadHeaderTimeout = %v, want %v", diag.server.ReadHeaderTimeout, 5*time.Second)
+	}
+	if diag.server.ReadTimeout != 10*time.Second {
+		t.Errorf("ReadTimeout = %v, want %v", diag.server.ReadTimeout, 10*time.Second)
+	}
+	if diag.server.WriteTimeout != 30*time.Second {
+		t.Errorf("WriteTimeout = %v, want %v", diag.server.WriteTimeout, 30*time.Second)
+	}
+	if diag.server.IdleTimeout != 60*time.Second {
+		t.Errorf("IdleTimeout = %v, want %v", diag.server.IdleTimeout, 60*time.Second)
+	}
+}
+
+func TestDiagnosticsServerClosesPartialRequestHeaderOnTimeout(t *testing.T) {
+	previous := newDiagnosticsTimeouts
+	newDiagnosticsTimeouts = func() diagnosticsTimeouts {
+		timeouts := defaultDiagnosticsTimeouts()
+		timeouts.readHeader = 50 * time.Millisecond
+		return timeouts
+	}
+	t.Cleanup(func() { newDiagnosticsTimeouts = previous })
+
+	diag, address, err := startDiagnostics("127.0.0.1:0", newHealth(), nil)
+	if err != nil {
+		t.Fatalf("startDiagnostics: %v", err)
+	}
+	defer diag.close()
+
+	conn, err := net.DialTimeout("tcp", address, time.Second)
+	if err != nil {
+		t.Fatalf("dial diagnostics: %v", err)
+	}
+	defer conn.Close()
+
+	started := time.Now()
+	if _, err := io.WriteString(conn, "GET /live HTTP/1.1\r\nHost: localhost\r\n"); err != nil {
+		t.Fatalf("write partial header: %v", err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	buf := make([]byte, 1)
+	n, err := conn.Read(buf)
+	if err == nil {
+		t.Fatalf("read %d bytes after partial header, want connection closed", n)
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		t.Fatalf("partial header connection stayed open past deadline: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed < 25*time.Millisecond {
+		t.Fatalf("partial header connection closed too early after %v", elapsed)
+	}
+}
+
+func TestDiagnosticsServerClosesIdleKeepAliveConnection(t *testing.T) {
+	previous := newDiagnosticsTimeouts
+	newDiagnosticsTimeouts = func() diagnosticsTimeouts {
+		timeouts := defaultDiagnosticsTimeouts()
+		timeouts.idle = 50 * time.Millisecond
+		return timeouts
+	}
+	t.Cleanup(func() { newDiagnosticsTimeouts = previous })
+
+	health := newHealth()
+	health.set("ready")
+	diag, address, err := startDiagnostics("127.0.0.1:0", health, nil)
+	if err != nil {
+		t.Fatalf("startDiagnostics: %v", err)
+	}
+	defer diag.close()
+
+	conn, err := net.DialTimeout("tcp", address, time.Second)
+	if err != nil {
+		t.Fatalf("dial diagnostics: %v", err)
+	}
+	defer conn.Close()
+
+	if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatalf("set initial read deadline: %v", err)
+	}
+	if _, err := io.WriteString(conn, "GET /live HTTP/1.1\r\nHost: localhost\r\n\r\n"); err != nil {
+		t.Fatalf("write keep-alive request: %v", err)
+	}
+	reader := bufio.NewReader(conn)
+	req, err := http.NewRequest(http.MethodGet, "http://localhost/live", nil)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	resp, err := http.ReadResponse(reader, req)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		resp.Body.Close()
+		t.Fatalf("read response body: %v", err)
+	}
+	if err := resp.Body.Close(); err != nil {
+		t.Fatalf("close response body: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK || resp.Close {
+		t.Fatalf("response status=%d close=%v, want 200 keep-alive", resp.StatusCode, resp.Close)
+	}
+
+	idleStart := time.Now()
+	if err := conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	b, err := reader.ReadByte()
+	if err == nil {
+		t.Fatalf("read byte %q from idle keep-alive connection, want EOF", b)
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		t.Fatalf("idle keep-alive connection stayed open past deadline: %v", err)
+	}
+	if elapsed := time.Since(idleStart); elapsed < 25*time.Millisecond {
+		t.Fatalf("idle keep-alive connection closed too early after %v", elapsed)
 	}
 }
 

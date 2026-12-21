@@ -347,6 +347,24 @@ type diagnosticsServer struct {
 	server *http.Server
 }
 
+type diagnosticsTimeouts struct {
+	readHeader time.Duration
+	read       time.Duration
+	write      time.Duration
+	idle       time.Duration
+}
+
+var newDiagnosticsTimeouts = defaultDiagnosticsTimeouts
+
+func defaultDiagnosticsTimeouts() diagnosticsTimeouts {
+	return diagnosticsTimeouts{
+		readHeader: 5 * time.Second,
+		read:       10 * time.Second,
+		write:      30 * time.Second,
+		idle:       60 * time.Second,
+	}
+}
+
 func startDiagnostics(address string, health *health, mysqlServer *mysql.Server) (diagnosticsServer, string, error) {
 	if address == "" {
 		return diagnosticsServer{}, "", nil
@@ -355,7 +373,14 @@ func startDiagnostics(address string, health *health, mysqlServer *mysql.Server)
 	if err != nil {
 		return diagnosticsServer{}, "", fmt.Errorf("listen for diagnostics: %w", err)
 	}
-	server := &http.Server{Handler: diagnosticsHandler(health, mysqlServer)}
+	timeouts := newDiagnosticsTimeouts()
+	server := &http.Server{
+		Handler:           diagnosticsHandler(health, mysqlServer),
+		ReadHeaderTimeout: timeouts.readHeader,
+		ReadTimeout:       timeouts.read,
+		WriteTimeout:      timeouts.write,
+		IdleTimeout:       timeouts.idle,
+	}
 	go func() { _ = server.Serve(listener) }()
 	return diagnosticsServer{server: server}, listener.Addr().String(), nil
 }
