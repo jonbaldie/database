@@ -264,7 +264,7 @@ func validateTLSConfig(config Config) error {
 }
 
 func newAuthenticator(config Config) (authenticator, error) {
-	auth := authenticator{config: config}
+	auth := authenticator{config: config, throttle: newLoginThrottle()}
 	if config.TLSCertFile != "" {
 		certificate, err := tls.LoadX509KeyPair(config.TLSCertFile, config.TLSKeyFile)
 		if err != nil {
@@ -589,6 +589,7 @@ type authenticator struct {
 	config    Config
 	tlsConfig *tls.Config
 	rsaKey    *rsa.PrivateKey
+	throttle  *loginThrottle
 }
 
 func (a authenticator) databaseExists(username, name string) error {
