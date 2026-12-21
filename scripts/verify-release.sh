@@ -24,6 +24,7 @@ python3 - "$manifest" "$DIST_DIR" "$VERSION" <<'PY'
 import hashlib
 import json
 import pathlib
+import posixpath
 import sys
 import tarfile
 
@@ -71,6 +72,25 @@ with tarfile.open(oci_path) as archive:
     }
     if platforms != {"linux/amd64", "linux/arm64/v8"}:
         raise SystemExit(f"OCI platforms = {sorted(platforms)!r}")
+    for item in index.get("manifests", []):
+        if "platform" not in item:
+            continue
+        image_manifest = blob_json(item["digest"])
+        tmp_mode = None
+        for layer in image_manifest.get("layers", []):
+            layer_blob = archive.extractfile("blobs/sha256/" + layer["digest"].split(":", 1)[1])
+            with tarfile.open(fileobj=layer_blob, mode="r:*") as layer_tar:
+                members = layer_tar.getmembers()
+                for member in members:
+                    normalized = posixpath.normpath(member.name).lstrip("/")
+                    if normalized in (".wh.tmp", ".wh..wh..opq"):
+                        tmp_mode = None
+                for member in members:
+                    normalized = posixpath.normpath(member.name).lstrip("/")
+                    if normalized == "tmp":
+                        tmp_mode = member.mode if member.isdir() else None
+        if tmp_mode != 0o1777:
+            raise SystemExit(f"OCI image {item['platform']} /tmp mode = {oct(tmp_mode) if tmp_mode is not None else None}")
 print("manifest, checksums, and OCI index verified")
 PY
 
@@ -138,15 +158,70 @@ for platform in linux/amd64 linux/arm64/v8; do
     --tag "$image" \
     --load \
     "$ROOT" >/dev/null
-  data_directory=$(mktemp -d "${TMPDIR:-/tmp}/database-oci-release.XXXXXX")
-  trap 'rm -rf "$data_directory"' EXIT HUP INT TERM
+  data_volume=""
+  backup_volume=""
+  server_container=""
+  cleanup_oci_smoke() {
+    if [ -n "$server_container" ]; then
+      "$DOCKER" rm -f "$server_container" >/dev/null 2>&1 || true
+      server_container=""
+    fi
+    if [ -n "$data_volume" ]; then
+      "$DOCKER" volume rm -f "$data_volume" >/dev/null 2>&1 || true
+      data_volume=""
+    fi
+    if [ -n "$backup_volume" ]; then
+      "$DOCKER" volume rm -f "$backup_volume" >/dev/null 2>&1 || true
+      backup_volume=""
+    fi
+  }
+  trap 'cleanup_oci_smoke' EXIT
+  trap 'cleanup_oci_smoke; exit 129' HUP
+  trap 'cleanup_oci_smoke; exit 130' INT
+  trap 'cleanup_oci_smoke; exit 143' TERM
+  data_volume=$("$DOCKER" volume create)
+  backup_volume=$("$DOCKER" volume create)
   printf '%s\n' release-password | "$DOCKER" run --rm --platform "$platform" -i \
-    -v "$data_directory:/data" "$image" init /data --password-stdin >/dev/null
-  "$DOCKER" run --rm --platform "$platform" "$image" version --format=json \
-    | grep -F '"product_version":"'$VERSION'"' >/dev/null
-  rm -rf "$data_directory"
+    -v "$data_volume:/data" "$image" init /data --password-stdin >/dev/null
+  version_output=$("$DOCKER" run --rm --platform "$platform" "$image" version --format=json)
+  printf '%s\n' "$version_output" | grep -F '"product_version":"'$VERSION'"' >/dev/null
+  server_container=$("$DOCKER" run -d --platform "$platform" \
+    -p 127.0.0.1::8080 \
+    -v "$data_volume:/data" "$image" \
+    serve --data-directory /data --mysql-listen-address 127.0.0.1:3306 --diagnostics-listen-address 0.0.0.0:8080)
+  diagnostics_address=$("$DOCKER" port "$server_container" 8080/tcp | head -n 1)
+  python3 - "$diagnostics_address" <<'PY'
+import sys
+import time
+import urllib.request
+
+url = f"http://{sys.argv[1]}/ready"
+deadline = time.monotonic() + 30.0
+while time.monotonic() < deadline:
+    try:
+        with urllib.request.urlopen(url, timeout=1.0) as response:
+            if response.status == 200:
+                raise SystemExit(0)
+    except Exception:
+        time.sleep(0.1)
+raise SystemExit(f"OCI server did not become ready at {url}")
+PY
+  printf '%s\n' release-password | "$DOCKER" run --rm --platform "$platform" -i \
+    --network "container:$server_container" \
+    -v "$backup_volume:/backup" "$image" \
+    backup create --address 127.0.0.1:3306 --account admin --password-stdin --output /backup/smoke.tar >/dev/null
+  "$DOCKER" rm -f "$server_container" >/dev/null
+  server_container=""
+  inspect_output=$("$DOCKER" run --rm --platform "$platform" \
+    -v "$backup_volume:/backup:ro" "$image" \
+    backup inspect --backup /backup/smoke.tar)
+  printf '%s\n' "$inspect_output" | grep -F '"integrity":"valid"' >/dev/null
+  "$DOCKER" volume rm "$data_volume" >/dev/null
+  data_volume=""
+  "$DOCKER" volume rm "$backup_volume" >/dev/null
+  backup_volume=""
   trap - EXIT HUP INT TERM
-  echo "$platform OCI variant built and initialized an instance"
+  echo "$platform OCI variant built, initialized, backed up, and inspected an instance"
 done
 
 echo "release smoke verification passed"
