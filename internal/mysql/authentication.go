@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"encoding/binary"
+	"errors"
 	"net"
 )
 
@@ -28,17 +29,26 @@ func (a authenticator) authenticate(connection net.Conn, nonce []byte) (authenti
 	if err != nil {
 		return exchange.failure(err)
 	}
+	a.throttle.wait(response.accountName)
 	passwordHash, err := a.validate(response, nonce)
 	if err != nil {
+		if isAccessDenied(err) {
+			a.throttle.recordFailure(response.accountName)
+		}
 		return exchange.failure(err)
 	}
 	password, err := exchange.fullPassword(nonce)
 	if err != nil {
+		if isAccessDenied(err) {
+			a.throttle.recordFailure(response.accountName)
+		}
 		return exchange.failure(err)
 	}
 	if !validPlainPassword(password, passwordHash) {
+		a.throttle.recordFailure(response.accountName)
 		return exchange.failure(sqlFailure{1045, "28000", "access denied"})
 	}
+	a.throttle.recordSuccess(response.accountName)
 	return exchange.success(response), nil
 }
 
@@ -161,6 +171,11 @@ func requireCachingSHA2Plugin(payload []byte, offset int) error {
 		return sqlFailure{1251, "08004", "client does not support caching_sha2_password"}
 	}
 	return nil
+}
+
+func isAccessDenied(err error) bool {
+	var failure sqlFailure
+	return errors.As(err, &failure) && failure.code == 1045
 }
 
 func (a authenticator) validate(response handshakeResponse, nonce []byte) (string, error) {
