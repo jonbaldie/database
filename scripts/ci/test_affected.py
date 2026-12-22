@@ -34,6 +34,7 @@ class Selection(unittest.TestCase):
             "internal/credential/credential_test.go": {"internal/credential"},
             "cmd/database/main.go": {"cmd/database", "test/blackbox", "scripts/performance"},
             "test/blackbox/operator_workflows_test.go": {"test/blackbox", "test/qualitygate"},
+            "scripts/performance/server_test.go": {"scripts/performance", "test/qualitygate"},
             "docs/performance-acceptance.md": {"test/qualitygate"},
             "docs/query-explanation/examples/plan.json": {"internal/queryexplanation"},
             "test/qualitygate/testdata/goto_violation_test.go": {"test/qualitygate"},
@@ -91,3 +92,24 @@ class Selection(unittest.TestCase):
             git("mv", "old path", "new\npath")
             git("commit", "-qm", "rename")
             self.assertCountEqual(changed_paths("HEAD^"), ["old path", "new\npath"])
+
+    def test_diff_ignores_diverged_base_commits(self):
+        with temporary_repo():
+            def git(*args):
+                subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", *args], check=True)
+            git("init", "-q")
+            Path("shared.go").write_text("package p\n")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            base_branch = subprocess.check_output(["git", "rev-parse", "--abbrev-ref", "HEAD"], text=True).strip()
+            git("checkout", "-qb", "feature")
+            Path("feature.go").write_text("package p\n")
+            git("add", ".")
+            git("commit", "-qm", "feature change")
+            git("checkout", "-q", base_branch)
+            Path("base_only.go").write_text("package p\n")
+            git("add", ".")
+            git("commit", "-qm", "base only change")
+            base_tip = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+            git("checkout", "-q", "feature")
+            self.assertEqual(changed_paths(base_tip), ["feature.go"])
