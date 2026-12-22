@@ -31,7 +31,7 @@ func TestMessgoGateIsPinnedAndRunsWithQuality(t *testing.T) {
 			t.Errorf("Makefile does not contain %q", want)
 		}
 	}
-	for _, required := range []string{"make fmt-check messgo", "make vet", "make build", "scripts/ci/affected.py", "scripts/ci/mutation.py", "GITHUB_BASE_SHA", "go-version-file: go.mod"} {
+	for _, required := range []string{"make fmt-check messgo", "TestGoBuildInvocationsDisableVCSStamping", "make vet", "make build", "scripts/ci/affected.py", "scripts/ci/mutation.py", "GITHUB_BASE_SHA", "go-version-file: go.mod"} {
 		if !strings.Contains(workflow, required) {
 			t.Errorf("CI does not contain %q", required)
 		}

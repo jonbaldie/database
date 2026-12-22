@@ -14,12 +14,76 @@ import (
 
 func TestGoBuildInvocationsDisableVCSStamping(t *testing.T) {
 	root := repositoryRoot(t)
-	checkGoExecBuilds(t, root)
-	checkShellAndMakefileBuilds(t, root)
+	for _, violation := range findBuildVCSViolations(t, root) {
+		t.Error(violation)
+	}
 }
 
-func checkGoExecBuilds(t *testing.T, root string) {
+func TestBuildVCSCheckerRejectsMissingFlagAndAcceptsValidForms(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "scripts", "ci"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeFixture("sample_test.go", `package sample
+
+import (
+	"context"
+	"os/exec"
+)
+
+func probe(ctx context.Context) {
+	_ = exec.Command("go", "list", "./...")
+	_ = exec.CommandContext(ctx, "go", "build", "./cmd/database")
+	_ = exec.Command("go", "build", "-buildvcs=false", "./cmd/database")
+	_ = exec.CommandContext(ctx, "go", "list", "-buildvcs=false", "./...")
+}
+`)
+	writeFixture("Makefile", "build:\n\t$(GO) build \\\n\t\t-buildvcs=false ./cmd/database\n")
+	writeFixture("Dockerfile", "RUN go build \\\n    -trimpath -buildvcs=false ./cmd/database\n")
+	writeFixture("dev.Dockerfile", "FROM scratch\n")
+	writeFixture("scripts/bad.sh", "#!/bin/sh\ngo build ./cmd/database # -buildvcs=false\n")
+	writeFixture("scripts/good.sh", "#!/bin/sh\ngo build \\\n  -buildvcs=false ./cmd/database\n")
+	writeFixture("scripts/ci/helper.py", "import subprocess\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs=false\", \"./...\"])\n")
+
+	violations := findBuildVCSViolations(t, dir)
+	wantSubstrings := []string{
+		"sample_test.go:9:",
+		"sample_test.go:10:",
+		"scripts/bad.sh:2:",
+	}
+	if len(violations) != len(wantSubstrings) {
+		t.Fatalf("got %d violations (%v), want %d", len(violations), violations, len(wantSubstrings))
+	}
+	joined := strings.Join(violations, "\n")
+	for _, want := range wantSubstrings {
+		if !strings.Contains(joined, want) {
+			t.Errorf("violations missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func findBuildVCSViolations(t *testing.T, root string) []string {
 	t.Helper()
+	var violations []string
+	violations = append(violations, findGoExecBuildVCSViolations(t, root)...)
+	violations = append(violations, findScriptBuildVCSViolations(t, root)...)
+	return violations
+}
+
+func findGoExecBuildVCSViolations(t *testing.T, root string) []string {
+	t.Helper()
+	var violations []string
 	fileSet := token.NewFileSet()
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -45,12 +109,13 @@ func checkGoExecBuilds(t *testing.T, root string) {
 			if !ok {
 				return true
 			}
-			if !isExecCommandGoBuild(call) {
+			flagArgs, matched := execGoBuildOrListArgs(call)
+			if !matched {
 				return true
 			}
-			if !callHasStringArg(call.Args[2:], "-buildvcs=false") {
+			if !callHasStringArg(flagArgs, "-buildvcs=false") {
 				pos := fileSet.Position(call.Pos())
-				t.Errorf("%s:%d: exec.Command(\"go\", \"build\", ...) must include \"-buildvcs=false\" so git worktree builds succeed", rel, pos.Line)
+				violations = append(violations, rel+":"+strconv.Itoa(pos.Line)+`: exec.Command/CommandContext("go", "build"/"list", ...) must include "-buildvcs=false" so git worktree runs succeed`)
 			}
 			return true
 		})
@@ -59,21 +124,38 @@ func checkGoExecBuilds(t *testing.T, root string) {
 	if err != nil {
 		t.Fatalf("walk Go sources: %v", err)
 	}
+	return violations
 }
 
-func isExecCommandGoBuild(call *ast.CallExpr) bool {
+func execGoBuildOrListArgs(call *ast.CallExpr) ([]ast.Expr, bool) {
 	selector, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || selector.Sel == nil || selector.Sel.Name != "Command" {
-		return false
+	if !ok || selector.Sel == nil {
+		return nil, false
 	}
 	ident, ok := selector.X.(*ast.Ident)
 	if !ok || ident.Name != "exec" {
-		return false
+		return nil, false
 	}
-	if len(call.Args) < 2 {
-		return false
+	cmdOffset := 0
+	switch selector.Sel.Name {
+	case "Command":
+		cmdOffset = 0
+	case "CommandContext":
+		cmdOffset = 1
+	default:
+		return nil, false
 	}
-	return stringLiteralValue(call.Args[0]) == "go" && stringLiteralValue(call.Args[1]) == "build"
+	if len(call.Args) < cmdOffset+2 {
+		return nil, false
+	}
+	if stringLiteralValue(call.Args[cmdOffset]) != "go" {
+		return nil, false
+	}
+	subcommand := stringLiteralValue(call.Args[cmdOffset+1])
+	if subcommand != "build" && subcommand != "list" {
+		return nil, false
+	}
+	return call.Args[cmdOffset+2:], true
 }
 
 func callHasStringArg(args []ast.Expr, want string) bool {
@@ -97,12 +179,21 @@ func stringLiteralValue(expr ast.Expr) string {
 	return value
 }
 
-func checkShellAndMakefileBuilds(t *testing.T, root string) {
+func findScriptBuildVCSViolations(t *testing.T, root string) []string {
 	t.Helper()
-	candidates := []string{filepath.Join(root, "Makefile")}
+	var candidates []string
+	for _, name := range []string{"Makefile", "Dockerfile", "dev.Dockerfile"} {
+		full := filepath.Join(root, name)
+		if _, err := os.Stat(full); err == nil {
+			candidates = append(candidates, full)
+		}
+	}
 	for _, dir := range []string{filepath.Join(root, "scripts"), filepath.Join(root, "scripts", "ci")} {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
 			t.Fatalf("read %s: %v", dir, err)
 		}
 		for _, entry := range entries {
@@ -112,29 +203,83 @@ func checkShellAndMakefileBuilds(t *testing.T, root string) {
 			}
 		}
 	}
+	var violations []string
 	for _, path := range candidates {
 		rel, _ := filepath.Rel(root, path)
-		lines := strings.Split(readFile(t, path), "\n")
-		for index, rawLine := range lines {
-			line := strings.TrimSpace(rawLine)
-			if line == "" || strings.HasPrefix(line, "#") {
+		for _, logical := range logicalLines(readFile(t, path)) {
+			code := stripTrailingComment(logical.text)
+			if code == "" || !lineInvokesGoBuildOrList(code) {
 				continue
 			}
-			if !lineInvokesGoBuildOrList(line) {
-				continue
-			}
-			if !strings.Contains(line, "-buildvcs=false") {
-				t.Errorf("%s:%d: go build/list invocation must pass -buildvcs=false so git worktree runs succeed", rel, index+1)
+			if !strings.Contains(code, "-buildvcs=false") {
+				violations = append(violations, rel+":"+strconv.Itoa(logical.startLine)+": go build/list invocation must pass -buildvcs=false so git worktree runs succeed")
 			}
 		}
 	}
+	return violations
+}
+
+type logicalLine struct {
+	startLine int
+	text      string
+}
+
+func logicalLines(content string) []logicalLine {
+	raw := strings.Split(content, "\n")
+	var result []logicalLine
+	for i := 0; i < len(raw); i++ {
+		start := i + 1
+		var builder strings.Builder
+		for {
+			trimmed := strings.TrimRight(raw[i], " \t\r")
+			if strings.HasSuffix(trimmed, `\`) && i+1 < len(raw) {
+				builder.WriteString(strings.TrimSuffix(trimmed, `\`))
+				builder.WriteByte(' ')
+				i++
+				continue
+			}
+			builder.WriteString(raw[i])
+			break
+		}
+		result = append(result, logicalLine{startLine: start, text: strings.TrimSpace(builder.String())})
+	}
+	return result
+}
+
+func stripTrailingComment(line string) string {
+	inSingle := false
+	inDouble := false
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if ch == '\\' && !inSingle {
+			escaped = true
+			continue
+		}
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if ch == '#' && !inSingle && !inDouble {
+			return strings.TrimSpace(line[:i])
+		}
+	}
+	return strings.TrimSpace(line)
 }
 
 func lineInvokesGoBuildOrList(line string) bool {
 	for _, pattern := range []string{
 		"go build ", "$(GO) build ", `"$GO" build `, "$GO build ",
 		"go list ", "$(GO) list ", `"$GO" list `, "$GO list ",
-		`"go", "build"`, `"go", "list"`,
+		`"go", "build"`, `"go", "list"`, `'go', 'build'`, `'go', 'list'`,
 	} {
 		if strings.Contains(line, pattern) {
 			return true

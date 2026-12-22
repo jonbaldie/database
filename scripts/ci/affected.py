@@ -40,7 +40,7 @@ def select(paths, inputs):
         directory = str(Path(path).parent)
         if path in evidence:
             selected.add(QUALITY)
-        if directory in {"test/blackbox", "scripts/performance"} and path.endswith(".go"):
+        if directory in BINARY_TESTS and path.endswith(".go"):
             selected.add(QUALITY)
         if path.startswith("docs/query-explanation/"):
             selected.add("internal/queryexplanation")
