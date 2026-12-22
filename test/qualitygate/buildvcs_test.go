@@ -65,7 +65,7 @@ func probe(ctx context.Context) {
 import "os/exec"
 func f() { _ = exec.Command("go", "build", "./cmd/database") }
 `)
-	writeFixture("Makefile", "build:\n\t$(GO) build -trimpath -buildvcs=false ./cmd/database\nextra:\n\t$(GO) list ./...\n\t+$(GO) list ./cmd/database\n")
+	writeFixture("Makefile", "build:\n\t$(GO) build -trimpath -buildvcs=false ./cmd/database\nextra:\n\t$(GO) list ./...\n\t+$(GO) list ./cmd/database\n\t@ +$(GO) list ./cmd/database\nprobe: ; +$(GO) list ./cmd/database\n")
 	writeFixture("Dockerfile", "RUN go build \\\n    -trimpath -buildvcs=false ./cmd/database\n")
 	writeFixture("dev.Dockerfile", "FROM scratch\n")
 	writeFixture("scripts/good.sh", "#!/bin/sh\ngo build -trimpath -buildvcs=false ./cmd/database\n")
@@ -93,6 +93,8 @@ func f() { _ = exec.Command("go", "build", "./cmd/database") }
 		"sample_test.go:18:",
 		"Makefile:4:",
 		"Makefile:5:",
+		"Makefile:6:",
+		"Makefile:7:",
 		"scripts/unregistered.sh:2:",
 		"scripts/unregistered.sh:4:",
 		"scripts/ci/test_probe.py:2:",
@@ -406,11 +408,11 @@ func findPinnedShellBuildVCSViolations(t *testing.T, root string, pinned map[str
 			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 				continue
 			}
-			checkLine := trimmed
-			if isMakefile {
-				checkLine = strings.TrimLeft(trimmed, "@-+")
+			matched := shellGoBuildOrListPattern.MatchString(trimmed)
+			if !matched && isMakefile {
+				matched = makeLineMatchesGoBuildOrList(trimmed)
 			}
-			if !shellGoBuildOrListPattern.MatchString(checkLine) {
+			if !matched {
 				continue
 			}
 			normalized := collapseSpaces(trimmed)
@@ -458,6 +460,16 @@ func logicalLines(content string, continueComments bool) []logicalLine {
 		result = append(result, logicalLine{startLine: start, text: strings.TrimSpace(builder.String())})
 	}
 	return result
+}
+
+func makeLineMatchesGoBuildOrList(line string) bool {
+	if shellGoBuildOrListPattern.MatchString(strings.TrimLeft(line, "@-+ \t")) {
+		return true
+	}
+	if _, after, ok := strings.Cut(line, ";"); ok {
+		return shellGoBuildOrListPattern.MatchString(strings.TrimLeft(after, "@-+ \t"))
+	}
+	return false
 }
 
 func collapseSpaces(s string) string {
