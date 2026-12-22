@@ -56,8 +56,8 @@ func f() { _ = exec.Command("go", "build", "./cmd/database") }
 	writeFixture("Makefile", "build:\n\t$(GO) build \\\n\t\t-buildvcs=false ./cmd/database\n")
 	writeFixture("Dockerfile", "RUN go build \\\n    -trimpath -buildvcs=false ./cmd/database\n")
 	writeFixture("dev.Dockerfile", "FROM scratch\n")
-	writeFixture("scripts/bad.sh", "#!/bin/sh\ngo build ./cmd/database # -buildvcs=false\ngo list -buildvcs=false ./... && go build ./cmd/database\ngo build\n")
-	writeFixture("scripts/good.sh", "#!/bin/sh\ngo build \\\n  -buildvcs=false ./cmd/database\n")
+	writeFixture("scripts/bad.sh", "#!/bin/sh\ngo build ./cmd/database # -buildvcs=false\ngo list -buildvcs=false ./... && go build ./cmd/database\ngo build\npackages=\"$(go list ./...)\"\ngo list -buildvcs=false ./... & go build ./cmd/database\ngo build $(go list -buildvcs=false ./...)\n")
+	writeFixture("scripts/good.sh", "#!/bin/sh\ngo build \\\n  -buildvcs=false ./cmd/database 2>&1\npackages=\"$(go list -buildvcs=false ./...)\"\n")
 	writeFixture("scripts/ci/helper.py", "import subprocess\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs=false\", \"./...\"])\n")
 	writeFixture("scripts/ci/test_probe.py", "import subprocess\nsubprocess.check_output([\"go\", \"list\", \"./...\"])\n")
 
@@ -68,6 +68,9 @@ func f() { _ = exec.Command("go", "build", "./cmd/database") }
 		"scripts/bad.sh:2:",
 		"scripts/bad.sh:3:",
 		"scripts/bad.sh:4:",
+		"scripts/bad.sh:5:",
+		"scripts/bad.sh:6:",
+		"scripts/bad.sh:7:",
 		"scripts/ci/test_probe.py:2:",
 	}
 	if len(violations) != len(wantSubstrings) {
@@ -225,6 +228,9 @@ func findScriptBuildVCSViolations(t *testing.T, root string) []string {
 				segments = splitShellSegments(code)
 			}
 			for _, segment := range segments {
+				if !isPython && strings.Contains(segment, "$(") {
+					segment = stripCommandSubstitutions(segment)
+				}
 				if !segmentInvokesGoBuildOrList(segment, isPython) {
 					continue
 				}
@@ -295,12 +301,65 @@ func stripTrailingComment(line string) string {
 
 func splitShellSegments(line string) []string {
 	var segments []string
+	var collect func(s string)
+	collect = func(s string) {
+		inSingle := false
+		inDouble := false
+		escaped := false
+		start := 0
+		for i := 0; i < len(s); i++ {
+			ch := s[i]
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' && !inSingle {
+				escaped = true
+				continue
+			}
+			if ch == '\'' && !inDouble {
+				inSingle = !inSingle
+				continue
+			}
+			if ch == '"' && !inSingle {
+				inDouble = !inDouble
+				continue
+			}
+			if !inSingle && ch == '$' && i+1 < len(s) && s[i+1] == '(' {
+				if end := findMatchingParen(s, i+2); end > i+2 {
+					collect(s[i+2 : end])
+					i = end
+					continue
+				}
+			}
+			if inSingle || inDouble {
+				continue
+			}
+			if isShellCommandSeparator(s, i) {
+				if seg := strings.TrimSpace(s[start:i]); seg != "" {
+					segments = append(segments, seg)
+				}
+				if (ch == '|' && i+1 < len(s) && s[i+1] == '|') || (ch == '&' && i+1 < len(s) && s[i+1] == '&') {
+					i++
+				}
+				start = i + 1
+			}
+		}
+		if seg := strings.TrimSpace(s[start:]); seg != "" {
+			segments = append(segments, seg)
+		}
+	}
+	collect(line)
+	return segments
+}
+
+func findMatchingParen(s string, start int) int {
+	depth := 1
 	inSingle := false
 	inDouble := false
 	escaped := false
-	start := 0
-	for i := 0; i < len(line); i++ {
-		ch := line[i]
+	for i := start; i < len(s); i++ {
+		ch := s[i]
 		if escaped {
 			escaped = false
 			continue
@@ -320,20 +379,33 @@ func splitShellSegments(line string) []string {
 		if inSingle || inDouble {
 			continue
 		}
-		if ch == ';' || ch == '|' || (ch == '&' && i+1 < len(line) && line[i+1] == '&') {
-			if seg := strings.TrimSpace(line[start:i]); seg != "" {
-				segments = append(segments, seg)
+		if ch == '(' {
+			depth++
+		} else if ch == ')' {
+			depth--
+			if depth == 0 {
+				return i
 			}
-			if (ch == '|' && i+1 < len(line) && line[i+1] == '|') || (ch == '&' && i+1 < len(line) && line[i+1] == '&') {
-				i++
-			}
-			start = i + 1
 		}
 	}
-	if seg := strings.TrimSpace(line[start:]); seg != "" {
-		segments = append(segments, seg)
+	return -1
+}
+
+func isShellCommandSeparator(s string, i int) bool {
+	ch := s[i]
+	if ch == ';' || ch == '|' {
+		return true
 	}
-	return segments
+	if ch != '&' {
+		return false
+	}
+	if i > 0 && (s[i-1] == '>' || s[i-1] == '<') {
+		return false
+	}
+	if i+1 < len(s) && s[i+1] == '>' {
+		return false
+	}
+	return true
 }
 
 func segmentInvokesGoBuildOrList(segment string, isPython bool) bool {
@@ -356,4 +428,21 @@ func segmentInvokesGoBuildOrList(segment string, isPython bool) bool {
 		}
 	}
 	return false
+}
+
+func stripCommandSubstitutions(s string) string {
+	var out strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '$' && i+1 < len(s) && s[i+1] == '(' {
+			if end := findMatchingParen(s, i+2); end > i+2 {
+				if s[i+2:end] == "GO" {
+					out.WriteString("$(GO)")
+				}
+				i = end
+				continue
+			}
+		}
+		out.WriteByte(s[i])
+	}
+	return out.String()
 }
