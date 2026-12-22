@@ -65,8 +65,8 @@ func f() { _ = exec.Command("go", "build", "./cmd/database") }
 	writeFixture("Makefile", "build:\n\t$(GO) build \\\n\t\t-buildvcs=false ./cmd/database\nshow:\n\t@echo '$(shell $(GO) list ./...)'\n")
 	writeFixture("Dockerfile", "RUN go build \\\n    -trimpath -buildvcs=false ./cmd/database\n")
 	writeFixture("dev.Dockerfile", "FROM scratch\n")
-	writeFixture("scripts/bad.sh", "#!/bin/sh\ngo build ./cmd/database # -buildvcs=false\ngo list -buildvcs=false ./... && go build ./cmd/database\ngo build\npackages=\"$(go list ./...)\"\ngo list -buildvcs=false ./... & go build ./cmd/database\ngo build $(go list -buildvcs=false ./...)\ngo build `go list -buildvcs=false ./cmd/database`\ngo list -buildvcs=false ./... & go build>/dev/null\ngo list -f '$(go list -buildvcs=false {{.ImportPath}})' ./cmd/database\nif (( $# == 0 )); then go build ./cmd/database; fi\ngo list -f '-buildvcs=false' ./cmd/database\ngo build -buildvcs=false -buildvcs=true ./cmd/database\ngo list -buildvcs false ./cmd/database\ngo list -buildvcs -f '-buildvcs=false' ./cmd/database\ngo list >$(printf /dev/null) -f '-buildvcs=false' ./cmd/database\ngo list -modcacherw -f '-buildvcs=false' ./cmd/database\ngo list -f $(printf \"\") -buildvcs=false ./cmd/database\ngo list -buildvcs=false >$(printf /dev/null)< /dev/null -buildvcs=true ./cmd/database\n")
-	writeFixture("scripts/good.sh", "#!/bin/sh\ngo build 2>&1 \\\n  -buildvcs=false ./cmd/database\npackages=\"$(go list -buildvcs=false ./...)\"\ngo list -buildvcs=false -f '{{.ImportPath}}' ./cmd/database\ngo list -buildvcs=false>/dev/null ./cmd/database\ngo list -buildvcs -buildvcs=false ./cmd/database\ngo list >$(printf /dev/null) -buildvcs=false ./cmd/database\ngo list -modcacherw -buildvcs=false ./cmd/database\n")
+	writeFixture("scripts/bad.sh", "#!/bin/sh\ngo build ./cmd/database # -buildvcs=false\ngo list -buildvcs=false ./... && go build ./cmd/database\ngo build\npackages=\"$(go list ./...)\"\ngo list -buildvcs=false ./... & go build ./cmd/database\ngo build $(go list -buildvcs=false ./...)\ngo build `go list -buildvcs=false ./cmd/database`\ngo list -buildvcs=false ./... & go build>/dev/null\ngo list -f '$(go list -buildvcs=false {{.ImportPath}})' ./cmd/database\nif (( $# == 0 )); then go build ./cmd/database; fi\ngo list -f '-buildvcs=false' ./cmd/database\ngo build -buildvcs=false -buildvcs=true ./cmd/database\ngo list -buildvcs false ./cmd/database\ngo list -buildvcs -f '-buildvcs=false' ./cmd/database\ngo list >$(printf /dev/null) -f '-buildvcs=false' ./cmd/database\ngo list -modcacherw -f '-buildvcs=false' ./cmd/database\ngo list -f $(printf \"\") -buildvcs=false ./cmd/database\ngo list -buildvcs=false >$(printf /dev/null)< /dev/null -buildvcs=true ./cmd/database\ngo list -buildvcs=false $(printf \"\") -f $(printf fmt) -buildvcs=true ./cmd/database\ngo list -buildvcs=false >| /dev/null -buildvcs=true ./cmd/database\ngo list -buildvcs=false -modcacherw -buildvcs ./cmd/database\n")
+	writeFixture("scripts/good.sh", "#!/bin/sh\ngo build 2>&1 \\\n  -buildvcs=false ./cmd/database\npackages=\"$(go list -buildvcs=false ./...)\"\ngo list -buildvcs=false -f '{{.ImportPath}}' ./cmd/database\ngo list -buildvcs=false>/dev/null ./cmd/database\ngo list -buildvcs -buildvcs=false ./cmd/database\ngo list >$(printf /dev/null) -buildvcs=false ./cmd/database\ngo list -modcacherw -buildvcs=false ./cmd/database\ngo list >| /dev/null -buildvcs=false ./cmd/database\n")
 	writeFixture("scripts/ci/helper.py", "import asyncio, subprocess\nsubprocess.check_output([\n    \"go\",\n    \"list\",\n    \"-buildvcs=false\",\n    \"./...\",\n])\nasyncio.create_subprocess_exec(\"go\", \"list\", \"-buildvcs=false\", \"./cmd/database\")\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-modcacherw\", \"-buildvcs=false\", \"./cmd/database\"])\n")
 	writeFixture("scripts/ci/test_probe.py", "import asyncio, subprocess\nsubprocess.check_output([\n    \"go\",\n    \"list\",\n    \"./...\",\n])\nasyncio.create_subprocess_exec(\"go\", \"list\", \"./cmd/database\")\nsubprocess.check_output([\"go\", \"list\", \"-f\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"build\", \"-buildvcs=false\", \"-buildvcs=true\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs\", \"false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs\", \"-f\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-modcacherw\", \"-f\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs=false\", \"-modcacherw\", \"-buildvcs\", \"./cmd/database\"])\n")
 
@@ -99,6 +99,9 @@ func f() { _ = exec.Command("go", "build", "./cmd/database") }
 		"scripts/bad.sh:17:",
 		"scripts/bad.sh:18:",
 		"scripts/bad.sh:19:",
+		"scripts/bad.sh:20:",
+		"scripts/bad.sh:21:",
+		"scripts/bad.sh:22:",
 		"scripts/ci/test_probe.py:2:",
 		"scripts/ci/test_probe.py:7:",
 		"scripts/ci/test_probe.py:8:",
@@ -576,8 +579,11 @@ func findMatchingParen(s string, start int) int {
 
 func isShellCommandSeparator(s string, i int) bool {
 	ch := s[i]
-	if ch == ';' || ch == '|' {
+	if ch == ';' {
 		return true
+	}
+	if ch == '|' {
+		return !(i > 0 && s[i-1] == '>')
 	}
 	if ch != '&' {
 		return false
@@ -608,22 +614,12 @@ func shellSegmentMissingBuildVCS(segment string) bool {
 }
 
 func shellArgsDisableBuildVCS(args []string) bool {
-	if !argsDisableBuildVCS(args) {
-		return false
-	}
-	var withoutUnquoted []string
-	hasUnquoted := false
 	for _, arg := range args {
 		if arg == "__unquoted_subst__" {
-			hasUnquoted = true
-			continue
+			return false
 		}
-		withoutUnquoted = append(withoutUnquoted, arg)
 	}
-	if !hasUnquoted {
-		return true
-	}
-	return argsDisableBuildVCS(withoutUnquoted)
+	return argsDisableBuildVCS(args)
 }
 
 func shellCommandArgs(s string) []string {
@@ -710,7 +706,9 @@ func isAllDigits(s string) bool {
 
 func consumeRedirection(s string, opIndex int, skipNextWord *bool) int {
 	i := opIndex
-	if i+1 < len(s) && (s[i+1] == s[i] || s[i+1] == '&') {
+	if s[i] == '<' && i+2 < len(s) && s[i+1] == '<' && s[i+2] == '<' {
+		i += 2
+	} else if i+1 < len(s) && (s[i+1] == s[i] || s[i+1] == '&' || (s[i] == '>' && s[i+1] == '|') || (s[i] == '<' && s[i+1] == '>')) {
 		i++
 	}
 	if i+1 >= len(s) {
