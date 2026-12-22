@@ -46,6 +46,8 @@ import (
 func probe(ctx context.Context) {
 	_ = exec.Command("go", "list", "./...")
 	_ = exec.CommandContext(ctx, "go", "build", "./cmd/database")
+	_ = exec.Command("go", "list", "-f", "-buildvcs=false", "./cmd/database")
+	_ = exec.Command("go", "build", "-buildvcs=false", "-buildvcs=true", "./cmd/database")
 	_ = exec.Command("go", "build", "-buildvcs=false", "./cmd/database")
 	_ = exec.CommandContext(ctx, "go", "list", "-buildvcs=false", "./...")
 }
@@ -57,15 +59,17 @@ func f() { _ = exec.Command("go", "build", "./cmd/database") }
 	writeFixture("Makefile", "build:\n\t$(GO) build \\\n\t\t-buildvcs=false ./cmd/database\nshow:\n\t@echo '$(shell $(GO) list ./...)'\n")
 	writeFixture("Dockerfile", "RUN go build \\\n    -trimpath -buildvcs=false ./cmd/database\n")
 	writeFixture("dev.Dockerfile", "FROM scratch\n")
-	writeFixture("scripts/bad.sh", "#!/bin/sh\ngo build ./cmd/database # -buildvcs=false\ngo list -buildvcs=false ./... && go build ./cmd/database\ngo build\npackages=\"$(go list ./...)\"\ngo list -buildvcs=false ./... & go build ./cmd/database\ngo build $(go list -buildvcs=false ./...)\ngo build `go list -buildvcs=false ./cmd/database`\ngo list -buildvcs=false ./... & go build>/dev/null\ngo list -f '$(go list -buildvcs=false {{.ImportPath}})' ./cmd/database\nif (( $# == 0 )); then go build ./cmd/database; fi\n")
-	writeFixture("scripts/good.sh", "#!/bin/sh\ngo build 2>&1 \\\n  -buildvcs=false ./cmd/database\npackages=\"$(go list -buildvcs=false ./...)\"\ngo list -buildvcs=false -f '{{.ImportPath}}' ./cmd/database\n")
-	writeFixture("scripts/ci/helper.py", "import subprocess\nsubprocess.check_output([\n    \"go\",\n    \"list\",\n    \"-buildvcs=false\",\n    \"./...\",\n])\n")
-	writeFixture("scripts/ci/test_probe.py", "import subprocess\nsubprocess.check_output([\n    \"go\",\n    \"list\",\n    \"./...\",\n])\n")
+	writeFixture("scripts/bad.sh", "#!/bin/sh\ngo build ./cmd/database # -buildvcs=false\ngo list -buildvcs=false ./... && go build ./cmd/database\ngo build\npackages=\"$(go list ./...)\"\ngo list -buildvcs=false ./... & go build ./cmd/database\ngo build $(go list -buildvcs=false ./...)\ngo build `go list -buildvcs=false ./cmd/database`\ngo list -buildvcs=false ./... & go build>/dev/null\ngo list -f '$(go list -buildvcs=false {{.ImportPath}})' ./cmd/database\nif (( $# == 0 )); then go build ./cmd/database; fi\ngo list -f '-buildvcs=false' ./cmd/database\ngo build -buildvcs=false -buildvcs=true ./cmd/database\n")
+	writeFixture("scripts/good.sh", "#!/bin/sh\ngo build 2>&1 \\\n  -buildvcs=false ./cmd/database\npackages=\"$(go list -buildvcs=false ./...)\"\ngo list -buildvcs=false -f '{{.ImportPath}}' ./cmd/database\ngo list -buildvcs=false>/dev/null ./cmd/database\n")
+	writeFixture("scripts/ci/helper.py", "import asyncio, subprocess\nsubprocess.check_output([\n    \"go\",\n    \"list\",\n    \"-buildvcs=false\",\n    \"./...\",\n])\nasyncio.create_subprocess_exec(\"go\", \"list\", \"-buildvcs=false\", \"./cmd/database\")\n")
+	writeFixture("scripts/ci/test_probe.py", "import asyncio, subprocess\nsubprocess.check_output([\n    \"go\",\n    \"list\",\n    \"./...\",\n])\nasyncio.create_subprocess_exec(\"go\", \"list\", \"./cmd/database\")\nsubprocess.check_output([\"go\", \"list\", \"-f\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"build\", \"-buildvcs=false\", \"-buildvcs=true\", \"./cmd/database\"])\n")
 
 	violations := findBuildVCSViolations(t, dir)
 	wantSubstrings := []string{
 		"sample_test.go:9:",
 		"sample_test.go:10:",
+		"sample_test.go:11:",
+		"sample_test.go:12:",
 		"Makefile:5:",
 		"scripts/bad.sh:2:",
 		"scripts/bad.sh:3:",
@@ -77,7 +81,12 @@ func f() { _ = exec.Command("go", "build", "./cmd/database") }
 		"scripts/bad.sh:9:",
 		"scripts/bad.sh:10:",
 		"scripts/bad.sh:11:",
+		"scripts/bad.sh:12:",
+		"scripts/bad.sh:13:",
 		"scripts/ci/test_probe.py:2:",
+		"scripts/ci/test_probe.py:7:",
+		"scripts/ci/test_probe.py:8:",
+		"scripts/ci/test_probe.py:9:",
 	}
 	if len(violations) != len(wantSubstrings) {
 		t.Fatalf("got %d violations (%v), want %d", len(violations), violations, len(wantSubstrings))
@@ -97,6 +106,46 @@ func findBuildVCSViolations(t *testing.T, root string) []string {
 	violations = append(violations, findPythonBuildVCSViolations(t, root)...)
 	violations = append(violations, findShellBuildVCSViolations(t, root)...)
 	return violations
+}
+
+var goBoolFlags = map[string]bool{
+	"-a": true, "-asan": true, "-compiled": true, "-cover": true, "-deps": true,
+	"-e": true, "-export": true, "-find": true, "-i": true, "-json": true,
+	"-linkshared": true, "-m": true, "-msan": true, "-n": true, "-race": true,
+	"-retracted": true, "-test": true, "-trimpath": true, "-u": true,
+	"-v": true, "-versions": true, "-work": true, "-x": true,
+}
+
+func argsDisableBuildVCS(args []string) bool {
+	disabled := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			break
+		}
+		if strings.HasPrefix(arg, "--") {
+			arg = arg[1:]
+		}
+		if strings.HasPrefix(arg, "-buildvcs=") {
+			disabled = arg == "-buildvcs=false"
+			continue
+		}
+		if arg == "-buildvcs" {
+			if i+1 < len(args) {
+				i++
+				disabled = args[i] == "false"
+			}
+			continue
+		}
+		if strings.Contains(arg, "=") || goBoolFlags[arg] {
+			continue
+		}
+		i++
+	}
+	return disabled
 }
 
 func findGoExecBuildVCSViolations(t *testing.T, root string) []string {
@@ -131,9 +180,9 @@ func findGoExecBuildVCSViolations(t *testing.T, root string) []string {
 			if !matched {
 				return true
 			}
-			if !callHasStringArg(flagArgs, "-buildvcs=false") {
+			if !argsDisableBuildVCS(exprArgsToStrings(flagArgs)) {
 				pos := fileSet.Position(call.Pos())
-				violations = append(violations, rel+":"+strconv.Itoa(pos.Line)+`: exec.Command/CommandContext("go", "build"/"list", ...) must include "-buildvcs=false" so git worktree runs succeed`)
+				violations = append(violations, rel+":"+strconv.Itoa(pos.Line)+`: exec.Command/CommandContext("go", "build"/"list", ...) must pass "-buildvcs=false" so git worktree runs succeed`)
 			}
 			return true
 		})
@@ -176,13 +225,16 @@ func execGoBuildOrListArgs(call *ast.CallExpr) ([]ast.Expr, bool) {
 	return call.Args[cmdOffset+2:], true
 }
 
-func callHasStringArg(args []ast.Expr, want string) bool {
-	for _, arg := range args {
-		if stringLiteralValue(arg) == want {
-			return true
+func exprArgsToStrings(args []ast.Expr) []string {
+	out := make([]string, len(args))
+	for i, arg := range args {
+		if value := stringLiteralValue(arg); value != "" {
+			out[i] = value
+		} else {
+			out[i] = "<expr>"
 		}
 	}
-	return false
+	return out
 }
 
 func stringLiteralValue(expr ast.Expr) string {
@@ -219,19 +271,54 @@ func findPythonBuildVCSViolations(t *testing.T, root string) []string {
 	}
 	script := `
 import ast, os, sys
+BOOL_FLAGS = {
+    "-a", "-asan", "-compiled", "-cover", "-deps", "-e", "-export", "-find",
+    "-i", "-json", "-linkshared", "-m", "-msan", "-n", "-race", "-retracted",
+    "-test", "-trimpath", "-u", "-v", "-versions", "-work", "-x",
+}
+def disables_buildvcs(args):
+    disabled = False
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--" or not arg.startswith("-") or arg == "-":
+            break
+        if arg.startswith("--"):
+            arg = arg[1:]
+        if arg.startswith("-buildvcs="):
+            disabled = arg == "-buildvcs=false"
+            i += 1
+            continue
+        if arg == "-buildvcs":
+            if i + 1 < len(args):
+                i += 1
+                disabled = args[i] == "false"
+            i += 1
+            continue
+        if "=" in arg or arg in BOOL_FLAGS:
+            i += 1
+            continue
+        i += 2
+    return disabled
+def check_elts(rel, lineno, elts):
+    if len(elts) < 2:
+        return
+    a, b = elts[0], elts[1]
+    if (isinstance(a, ast.Constant) and a.value == "go"
+            and isinstance(b, ast.Constant) and b.value in ("build", "list")):
+        rest = [e.value if isinstance(e, ast.Constant) and isinstance(e.value, str) else "<expr>" for e in elts[2:]]
+        if not disables_buildvcs(rest):
+            print(f'{rel}:{lineno}: python go build/list invocation must pass "-buildvcs=false" so git worktree runs succeed')
 root = sys.argv[1]
 for path in sys.argv[2:]:
     rel = os.path.relpath(path, root)
     with open(path, encoding="utf-8") as f:
         tree = ast.parse(f.read(), filename=path)
     for node in ast.walk(tree):
-        if isinstance(node, (ast.List, ast.Tuple)) and len(node.elts) >= 2:
-            a, b = node.elts[0], node.elts[1]
-            if (isinstance(a, ast.Constant) and a.value == "go"
-                    and isinstance(b, ast.Constant) and b.value in ("build", "list")):
-                rest = [e.value for e in node.elts[2:] if isinstance(e, ast.Constant) and isinstance(e.value, str)]
-                if "-buildvcs=false" not in rest:
-                    print(f'{rel}:{node.lineno}: python go build/list invocation must pass "-buildvcs=false" so git worktree runs succeed')
+        if isinstance(node, (ast.List, ast.Tuple)):
+            check_elts(rel, node.lineno, node.elts)
+        elif isinstance(node, ast.Call):
+            check_elts(rel, node.lineno, node.args)
 `
 	args := append([]string{"-c", script, root}, pyFiles...)
 	output, err := exec.Command("python3", args...).CombinedOutput()
@@ -489,42 +576,41 @@ func isShellCommandSeparator(s string, i int) bool {
 }
 
 func shellSegmentMissingBuildVCS(segment string) bool {
-	words := shellWords(segment)
+	words := shellCommandArgs(segment)
 	for i := 0; i+1 < len(words); i++ {
 		cmd := strings.TrimLeft(words[i], "@-(")
 		if cmd != "go" && cmd != "$(GO)" && cmd != "$GO" {
 			continue
 		}
 		sub := strings.TrimRight(words[i+1], ")")
-		if idx := strings.IndexAny(sub, "><"); idx >= 0 {
-			sub = sub[:idx]
-		}
 		if sub != "build" && sub != "list" {
 			continue
 		}
-		for _, arg := range words[i+2:] {
-			if arg == "-buildvcs=false" {
-				return false
-			}
-		}
-		return true
+		return !argsDisableBuildVCS(words[i+2:])
 	}
 	return false
 }
 
-func shellWords(s string) []string {
-	var words []string
+func shellCommandArgs(s string) []string {
+	var args []string
 	var cur strings.Builder
 	inSingle := false
 	inDouble := false
 	escaped := false
 	hasToken := false
+	skipNextWord := false
 	flush := func() {
-		if hasToken {
-			words = append(words, cur.String())
-			cur.Reset()
-			hasToken = false
+		if !hasToken {
+			return
 		}
+		word := cur.String()
+		cur.Reset()
+		hasToken = false
+		if skipNextWord {
+			skipNextWord = false
+			return
+		}
+		args = append(args, word)
 	}
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
@@ -553,11 +639,79 @@ func shellWords(s string) []string {
 			flush()
 			continue
 		}
+		if !inSingle && !inDouble && (ch == '>' || ch == '<') {
+			if hasToken && isAllDigits(cur.String()) {
+				cur.Reset()
+				hasToken = false
+			} else {
+				flush()
+			}
+			i = consumeRedirection(s, i, &skipNextWord)
+			continue
+		}
+		if !inSingle && !inDouble && ch == '&' && i+1 < len(s) && s[i+1] == '>' {
+			flush()
+			i = consumeRedirection(s, i+1, &skipNextWord)
+			continue
+		}
 		cur.WriteByte(ch)
 		hasToken = true
 	}
 	flush()
-	return words
+	return args
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func consumeRedirection(s string, opIndex int, skipNextWord *bool) int {
+	i := opIndex
+	if i+1 < len(s) && (s[i+1] == s[i] || s[i+1] == '&') {
+		i++
+	}
+	if i+1 >= len(s) {
+		return i
+	}
+	if s[i+1] == ' ' || s[i+1] == '\t' {
+		*skipNextWord = true
+		return i
+	}
+	inSingle := false
+	inDouble := false
+	escaped := false
+	for i+1 < len(s) {
+		i++
+		ch := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if ch == '\\' && !inSingle {
+			escaped = true
+			continue
+		}
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if !inSingle && !inDouble && (ch == ' ' || ch == '\t') {
+			return i - 1
+		}
+	}
+	return i
 }
 
 func stripCommandSubstitutions(s string, expandInSingleQuotes bool) string {
