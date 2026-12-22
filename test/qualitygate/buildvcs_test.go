@@ -24,9 +24,6 @@ func TestGoBuildInvocationsDisableVCSStamping(t *testing.T) {
 
 func TestBuildVCSCheckerRejectsMissingFlagAndAcceptsValidForms(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "scripts", "ci"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	writeFixture := func(rel, content string) {
 		t.Helper()
 		full := filepath.Join(dir, rel)
@@ -68,11 +65,11 @@ func probe(ctx context.Context) {
 import "os/exec"
 func f() { _ = exec.Command("go", "build", "./cmd/database") }
 `)
-	writeFixture("Makefile", "build:\n\t$(GO) build -trimpath -buildvcs=false ./cmd/database\nextra:\n\t$(GO) list ./...\n")
+	writeFixture("Makefile", "build:\n\t$(GO) build -trimpath -buildvcs=false ./cmd/database\nextra:\n\t$(GO) list ./...\n\t+$(GO) list ./cmd/database\n")
 	writeFixture("Dockerfile", "RUN go build \\\n    -trimpath -buildvcs=false ./cmd/database\n")
 	writeFixture("dev.Dockerfile", "FROM scratch\n")
 	writeFixture("scripts/good.sh", "#!/bin/sh\ngo build -trimpath -buildvcs=false ./cmd/database\n")
-	writeFixture("scripts/unregistered.sh", "#!/bin/sh\ngo build ./cmd/database\n")
+	writeFixture("scripts/unregistered.sh", "#!/bin/sh\ngo build ./cmd/database\n# example \\\ngo list ./cmd/database\n")
 	writeFixture("scripts/ci/helper.py", "import asyncio, subprocess\nsubprocess.check_output([\n    \"go\",\n    \"list\",\n    \"-buildvcs=false\",\n    \"./...\",\n])\nasyncio.create_subprocess_exec(\"go\", \"list\", \"-buildvcs=false\", \"./cmd/database\")\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-modcacherw\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"-C\", \".\", \"list\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"-C\", \".\", \"--\", \"list\", \"-buildvcs=false\", \"./cmd/database\"])\n")
 	writeFixture("scripts/ci/test_probe.py", "import asyncio, subprocess\nsubprocess.check_output([\n    \"go\",\n    \"list\",\n    \"./...\",\n])\nasyncio.create_subprocess_exec(\"go\", \"list\", \"./cmd/database\")\nsubprocess.check_output([\"go\", \"list\", \"-f\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"build\", \"-buildvcs=false\", \"-buildvcs=true\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs\", \"false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs\", \"-f\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-modcacherw\", \"-f\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs=false\", \"-modcacherw\", \"-buildvcs\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"-C\", \".\", \"list\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"-C\", \".\", \"--\", \"list\", \"./cmd/database\"])\n")
 
@@ -95,7 +92,9 @@ func f() { _ = exec.Command("go", "build", "./cmd/database") }
 		"sample_test.go:17:",
 		"sample_test.go:18:",
 		"Makefile:4:",
+		"Makefile:5:",
 		"scripts/unregistered.sh:2:",
+		"scripts/unregistered.sh:4:",
 		"scripts/ci/test_probe.py:2:",
 		"scripts/ci/test_probe.py:7:",
 		"scripts/ci/test_probe.py:8:",
@@ -397,16 +396,21 @@ func findPinnedShellBuildVCSViolations(t *testing.T, root string, pinned map[str
 	var violations []string
 	for _, path := range candidates {
 		rel, _ := filepath.Rel(root, path)
+		isMakefile := filepath.Base(path) == "Makefile"
 		expectedCounts := make(map[string]int)
 		for _, line := range pinned[rel] {
 			expectedCounts[collapseSpaces(line)]++
 		}
-		for _, logical := range logicalLines(readFile(t, path)) {
+		for _, logical := range logicalLines(readFile(t, path), isMakefile) {
 			trimmed := strings.TrimSpace(logical.text)
 			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 				continue
 			}
-			if !shellGoBuildOrListPattern.MatchString(trimmed) {
+			checkLine := trimmed
+			if isMakefile {
+				checkLine = strings.TrimLeft(trimmed, "@-+")
+			}
+			if !shellGoBuildOrListPattern.MatchString(checkLine) {
 				continue
 			}
 			normalized := collapseSpaces(trimmed)
@@ -430,11 +434,15 @@ type logicalLine struct {
 	text      string
 }
 
-func logicalLines(content string) []logicalLine {
+func logicalLines(content string, continueComments bool) []logicalLine {
 	raw := strings.Split(content, "\n")
 	var result []logicalLine
 	for i := 0; i < len(raw); i++ {
 		start := i + 1
+		if !continueComments && strings.HasPrefix(strings.TrimSpace(raw[i]), "#") {
+			result = append(result, logicalLine{startLine: start, text: strings.TrimSpace(raw[i])})
+			continue
+		}
 		var builder strings.Builder
 		for {
 			trimmed := strings.TrimRight(raw[i], " \t\r")

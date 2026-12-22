@@ -24,7 +24,10 @@ GOMAXPROCS=2 GOFLAGS='-p=2' make quality
 GOMAXPROCS=2 GOFLAGS='-p=2' make mutation-lines
 ```
 
-Use `make mutation-lines` for production Go changes and `make mutation` when changing the mutation gate scripts, fixtures, or `Makefile`.
+Use `make mutation-lines` for production Go changes. Use `make mutation` when
+changing `Makefile`, `go.mod`, `go.sum`, `.github/workflows/ci.yml`,
+`scripts/ci/`, `scripts/mutation-threshold.sh`,
+`scripts/test-mutation-threshold.sh`, or `testdata/mutation-threshold/`.
 
 Run only one fuzz campaign at a time. A campaign needs one package, one fuzz
 target, and a time limit. Use 30 seconds. For example:
