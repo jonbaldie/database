@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -56,10 +57,10 @@ func f() { _ = exec.Command("go", "build", "./cmd/database") }
 	writeFixture("Makefile", "build:\n\t$(GO) build \\\n\t\t-buildvcs=false ./cmd/database\nshow:\n\t@echo '$(shell $(GO) list ./...)'\n")
 	writeFixture("Dockerfile", "RUN go build \\\n    -trimpath -buildvcs=false ./cmd/database\n")
 	writeFixture("dev.Dockerfile", "FROM scratch\n")
-	writeFixture("scripts/bad.sh", "#!/bin/sh\ngo build ./cmd/database # -buildvcs=false\ngo list -buildvcs=false ./... && go build ./cmd/database\ngo build\npackages=\"$(go list ./...)\"\ngo list -buildvcs=false ./... & go build ./cmd/database\ngo build $(go list -buildvcs=false ./...)\ngo build `go list -buildvcs=false ./cmd/database`\ngo list -buildvcs=false ./... & go build>/dev/null\n")
-	writeFixture("scripts/good.sh", "#!/bin/sh\ngo build 2>&1 \\\n  -buildvcs=false ./cmd/database\npackages=\"$(go list -buildvcs=false ./...)\"\n")
-	writeFixture("scripts/ci/helper.py", "import subprocess\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs=false\", \"./...\"])\n")
-	writeFixture("scripts/ci/test_probe.py", "import subprocess\nsubprocess.check_output([\"go\", \"list\", \"./...\"])\n")
+	writeFixture("scripts/bad.sh", "#!/bin/sh\ngo build ./cmd/database # -buildvcs=false\ngo list -buildvcs=false ./... && go build ./cmd/database\ngo build\npackages=\"$(go list ./...)\"\ngo list -buildvcs=false ./... & go build ./cmd/database\ngo build $(go list -buildvcs=false ./...)\ngo build `go list -buildvcs=false ./cmd/database`\ngo list -buildvcs=false ./... & go build>/dev/null\ngo list -f '$(go list -buildvcs=false {{.ImportPath}})' ./cmd/database\nif (( $# == 0 )); then go build ./cmd/database; fi\n")
+	writeFixture("scripts/good.sh", "#!/bin/sh\ngo build 2>&1 \\\n  -buildvcs=false ./cmd/database\npackages=\"$(go list -buildvcs=false ./...)\"\ngo list -buildvcs=false -f '{{.ImportPath}}' ./cmd/database\n")
+	writeFixture("scripts/ci/helper.py", "import subprocess\nsubprocess.check_output([\n    \"go\",\n    \"list\",\n    \"-buildvcs=false\",\n    \"./...\",\n])\n")
+	writeFixture("scripts/ci/test_probe.py", "import subprocess\nsubprocess.check_output([\n    \"go\",\n    \"list\",\n    \"./...\",\n])\n")
 
 	violations := findBuildVCSViolations(t, dir)
 	wantSubstrings := []string{
@@ -74,6 +75,8 @@ func f() { _ = exec.Command("go", "build", "./cmd/database") }
 		"scripts/bad.sh:7:",
 		"scripts/bad.sh:8:",
 		"scripts/bad.sh:9:",
+		"scripts/bad.sh:10:",
+		"scripts/bad.sh:11:",
 		"scripts/ci/test_probe.py:2:",
 	}
 	if len(violations) != len(wantSubstrings) {
@@ -91,7 +94,8 @@ func findBuildVCSViolations(t *testing.T, root string) []string {
 	t.Helper()
 	var violations []string
 	violations = append(violations, findGoExecBuildVCSViolations(t, root)...)
-	violations = append(violations, findScriptBuildVCSViolations(t, root)...)
+	violations = append(violations, findPythonBuildVCSViolations(t, root)...)
+	violations = append(violations, findShellBuildVCSViolations(t, root)...)
 	return violations
 }
 
@@ -193,15 +197,9 @@ func stringLiteralValue(expr ast.Expr) string {
 	return value
 }
 
-func findScriptBuildVCSViolations(t *testing.T, root string) []string {
+func findPythonBuildVCSViolations(t *testing.T, root string) []string {
 	t.Helper()
-	var candidates []string
-	for _, name := range []string{"Makefile", "Dockerfile", "dev.Dockerfile"} {
-		full := filepath.Join(root, name)
-		if _, err := os.Stat(full); err == nil {
-			candidates = append(candidates, full)
-		}
-	}
+	var pyFiles []string
 	for _, dir := range []string{filepath.Join(root, "scripts"), filepath.Join(root, "scripts", "ci")} {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -211,34 +209,75 @@ func findScriptBuildVCSViolations(t *testing.T, root string) []string {
 			t.Fatalf("read %s: %v", dir, err)
 		}
 		for _, entry := range entries {
-			ext := filepath.Ext(entry.Name())
-			if !entry.IsDir() && (ext == ".sh" || ext == ".py") {
-				candidates = append(candidates, filepath.Join(dir, entry.Name()))
+			if !entry.IsDir() && filepath.Ext(entry.Name()) == ".py" {
+				pyFiles = append(pyFiles, filepath.Join(dir, entry.Name()))
 			}
 		}
+	}
+	if len(pyFiles) == 0 {
+		return nil
+	}
+	script := `
+import ast, os, sys
+root = sys.argv[1]
+for path in sys.argv[2:]:
+    rel = os.path.relpath(path, root)
+    with open(path, encoding="utf-8") as f:
+        tree = ast.parse(f.read(), filename=path)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.List, ast.Tuple)) and len(node.elts) >= 2:
+            a, b = node.elts[0], node.elts[1]
+            if (isinstance(a, ast.Constant) and a.value == "go"
+                    and isinstance(b, ast.Constant) and b.value in ("build", "list")):
+                rest = [e.value for e in node.elts[2:] if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+                if "-buildvcs=false" not in rest:
+                    print(f'{rel}:{node.lineno}: python go build/list invocation must pass "-buildvcs=false" so git worktree runs succeed')
+`
+	args := append([]string{"-c", script, root}, pyFiles...)
+	output, err := exec.Command("python3", args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("inspect python scripts: %v\n%s", err, output)
+	}
+	trimmed := strings.TrimSpace(string(output))
+	if trimmed == "" {
+		return nil
+	}
+	return strings.Split(trimmed, "\n")
+}
+
+func findShellBuildVCSViolations(t *testing.T, root string) []string {
+	t.Helper()
+	var candidates []string
+	for _, name := range []string{"Makefile", "Dockerfile", "dev.Dockerfile"} {
+		full := filepath.Join(root, name)
+		if _, err := os.Stat(full); err == nil {
+			candidates = append(candidates, full)
+		}
+	}
+	scriptsDir := filepath.Join(root, "scripts")
+	if entries, err := os.ReadDir(scriptsDir); err == nil {
+		for _, entry := range entries {
+			if !entry.IsDir() && filepath.Ext(entry.Name()) == ".sh" {
+				candidates = append(candidates, filepath.Join(scriptsDir, entry.Name()))
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("read %s: %v", scriptsDir, err)
 	}
 	var violations []string
 	for _, path := range candidates {
 		rel, _ := filepath.Rel(root, path)
-		isPython := filepath.Ext(path) == ".py"
 		expandInSingleQuotes := filepath.Base(path) == "Makefile"
 		for _, logical := range logicalLines(readFile(t, path)) {
 			code := stripTrailingComment(logical.text)
 			if code == "" {
 				continue
 			}
-			segments := []string{code}
-			if !isPython {
-				segments = splitShellSegments(code, expandInSingleQuotes)
-			}
-			for _, segment := range segments {
-				if !isPython && (strings.Contains(segment, "$(") || strings.Contains(segment, "`")) {
+			for _, segment := range splitShellSegments(code, expandInSingleQuotes) {
+				if strings.Contains(segment, "$(") || strings.Contains(segment, "`") {
 					segment = stripCommandSubstitutions(segment, expandInSingleQuotes)
 				}
-				if !segmentInvokesGoBuildOrList(segment, isPython) {
-					continue
-				}
-				if !strings.Contains(segment, "-buildvcs=false") {
+				if shellSegmentMissingBuildVCS(segment) {
 					violations = append(violations, rel+":"+strconv.Itoa(logical.startLine)+": go build/list invocation must pass -buildvcs=false so git worktree runs succeed")
 				}
 			}
@@ -296,11 +335,23 @@ func stripTrailingComment(line string) string {
 			inDouble = !inDouble
 			continue
 		}
-		if ch == '#' && !inSingle && !inDouble {
+		if ch == '#' && !inSingle && !inDouble && isCommentStartBoundary(line, i) {
 			return strings.TrimSpace(line[:i])
 		}
 	}
 	return strings.TrimSpace(line)
+}
+
+func isCommentStartBoundary(line string, i int) bool {
+	if i == 0 {
+		return true
+	}
+	switch line[i-1] {
+	case ' ', '\t', ';', '|', '&', '(':
+		return true
+	default:
+		return false
+	}
 }
 
 func splitShellSegments(line string, expandInSingleQuotes bool) []string {
@@ -437,29 +488,76 @@ func isShellCommandSeparator(s string, i int) bool {
 	return true
 }
 
-func segmentInvokesGoBuildOrList(segment string, isPython bool) bool {
-	if isPython {
-		for _, pattern := range []string{`"go", "build"`, `"go", "list"`, `'go', 'build'`, `'go', 'list'`} {
-			if strings.Contains(segment, pattern) {
-				return true
+func shellSegmentMissingBuildVCS(segment string) bool {
+	words := shellWords(segment)
+	for i := 0; i+1 < len(words); i++ {
+		cmd := strings.TrimLeft(words[i], "@-(")
+		if cmd != "go" && cmd != "$(GO)" && cmd != "$GO" {
+			continue
+		}
+		sub := strings.TrimRight(words[i+1], ")")
+		if idx := strings.IndexAny(sub, "><"); idx >= 0 {
+			sub = sub[:idx]
+		}
+		if sub != "build" && sub != "list" {
+			continue
+		}
+		for _, arg := range words[i+2:] {
+			if arg == "-buildvcs=false" {
+				return false
 			}
 		}
-		return false
-	}
-	fields := strings.Fields(segment)
-	for i := 0; i+1 < len(fields); i++ {
-		cmd := strings.TrimLeft(fields[i], "@-(")
-		if cmd == "go" || cmd == "$(GO)" || cmd == `"$GO"` || cmd == "$GO" {
-			sub := strings.TrimRight(fields[i+1], ")")
-			if idx := strings.IndexAny(sub, "><"); idx >= 0 {
-				sub = sub[:idx]
-			}
-			if sub == "build" || sub == "list" {
-				return true
-			}
-		}
+		return true
 	}
 	return false
+}
+
+func shellWords(s string) []string {
+	var words []string
+	var cur strings.Builder
+	inSingle := false
+	inDouble := false
+	escaped := false
+	hasToken := false
+	flush := func() {
+		if hasToken {
+			words = append(words, cur.String())
+			cur.Reset()
+			hasToken = false
+		}
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if escaped {
+			cur.WriteByte(ch)
+			hasToken = true
+			escaped = false
+			continue
+		}
+		if ch == '\\' && !inSingle {
+			escaped = true
+			hasToken = true
+			continue
+		}
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			hasToken = true
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			hasToken = true
+			continue
+		}
+		if !inSingle && !inDouble && (ch == ' ' || ch == '\t') {
+			flush()
+			continue
+		}
+		cur.WriteByte(ch)
+		hasToken = true
+	}
+	flush()
+	return words
 }
 
 func stripCommandSubstitutions(s string, expandInSingleQuotes bool) string {
