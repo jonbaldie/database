@@ -48,7 +48,10 @@ func probe(ctx context.Context) {
 	_ = exec.CommandContext(ctx, "go", "build", "./cmd/database")
 	_ = exec.Command("go", "list", "-f", "-buildvcs=false", "./cmd/database")
 	_ = exec.Command("go", "build", "-buildvcs=false", "-buildvcs=true", "./cmd/database")
+	_ = exec.Command("go", "list", "-buildvcs", "false", "./cmd/database")
+	_ = exec.Command("go", "list", "-buildvcs", "-f", "-buildvcs=false", "./cmd/database")
 	_ = exec.Command("go", "build", "-buildvcs=false", "./cmd/database")
+	_ = exec.Command("go", "list", "-buildvcs", "-buildvcs=false", "./cmd/database")
 	_ = exec.CommandContext(ctx, "go", "list", "-buildvcs=false", "./...")
 }
 `)
@@ -59,10 +62,10 @@ func f() { _ = exec.Command("go", "build", "./cmd/database") }
 	writeFixture("Makefile", "build:\n\t$(GO) build \\\n\t\t-buildvcs=false ./cmd/database\nshow:\n\t@echo '$(shell $(GO) list ./...)'\n")
 	writeFixture("Dockerfile", "RUN go build \\\n    -trimpath -buildvcs=false ./cmd/database\n")
 	writeFixture("dev.Dockerfile", "FROM scratch\n")
-	writeFixture("scripts/bad.sh", "#!/bin/sh\ngo build ./cmd/database # -buildvcs=false\ngo list -buildvcs=false ./... && go build ./cmd/database\ngo build\npackages=\"$(go list ./...)\"\ngo list -buildvcs=false ./... & go build ./cmd/database\ngo build $(go list -buildvcs=false ./...)\ngo build `go list -buildvcs=false ./cmd/database`\ngo list -buildvcs=false ./... & go build>/dev/null\ngo list -f '$(go list -buildvcs=false {{.ImportPath}})' ./cmd/database\nif (( $# == 0 )); then go build ./cmd/database; fi\ngo list -f '-buildvcs=false' ./cmd/database\ngo build -buildvcs=false -buildvcs=true ./cmd/database\n")
-	writeFixture("scripts/good.sh", "#!/bin/sh\ngo build 2>&1 \\\n  -buildvcs=false ./cmd/database\npackages=\"$(go list -buildvcs=false ./...)\"\ngo list -buildvcs=false -f '{{.ImportPath}}' ./cmd/database\ngo list -buildvcs=false>/dev/null ./cmd/database\n")
-	writeFixture("scripts/ci/helper.py", "import asyncio, subprocess\nsubprocess.check_output([\n    \"go\",\n    \"list\",\n    \"-buildvcs=false\",\n    \"./...\",\n])\nasyncio.create_subprocess_exec(\"go\", \"list\", \"-buildvcs=false\", \"./cmd/database\")\n")
-	writeFixture("scripts/ci/test_probe.py", "import asyncio, subprocess\nsubprocess.check_output([\n    \"go\",\n    \"list\",\n    \"./...\",\n])\nasyncio.create_subprocess_exec(\"go\", \"list\", \"./cmd/database\")\nsubprocess.check_output([\"go\", \"list\", \"-f\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"build\", \"-buildvcs=false\", \"-buildvcs=true\", \"./cmd/database\"])\n")
+	writeFixture("scripts/bad.sh", "#!/bin/sh\ngo build ./cmd/database # -buildvcs=false\ngo list -buildvcs=false ./... && go build ./cmd/database\ngo build\npackages=\"$(go list ./...)\"\ngo list -buildvcs=false ./... & go build ./cmd/database\ngo build $(go list -buildvcs=false ./...)\ngo build `go list -buildvcs=false ./cmd/database`\ngo list -buildvcs=false ./... & go build>/dev/null\ngo list -f '$(go list -buildvcs=false {{.ImportPath}})' ./cmd/database\nif (( $# == 0 )); then go build ./cmd/database; fi\ngo list -f '-buildvcs=false' ./cmd/database\ngo build -buildvcs=false -buildvcs=true ./cmd/database\ngo list -buildvcs false ./cmd/database\ngo list -buildvcs -f '-buildvcs=false' ./cmd/database\ngo list >$(printf /dev/null) -f '-buildvcs=false' ./cmd/database\n")
+	writeFixture("scripts/good.sh", "#!/bin/sh\ngo build 2>&1 \\\n  -buildvcs=false ./cmd/database\npackages=\"$(go list -buildvcs=false ./...)\"\ngo list -buildvcs=false -f '{{.ImportPath}}' ./cmd/database\ngo list -buildvcs=false>/dev/null ./cmd/database\ngo list -buildvcs -buildvcs=false ./cmd/database\ngo list >$(printf /dev/null) -buildvcs=false ./cmd/database\n")
+	writeFixture("scripts/ci/helper.py", "import asyncio, subprocess\nsubprocess.check_output([\n    \"go\",\n    \"list\",\n    \"-buildvcs=false\",\n    \"./...\",\n])\nasyncio.create_subprocess_exec(\"go\", \"list\", \"-buildvcs=false\", \"./cmd/database\")\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs\", \"-buildvcs=false\", \"./cmd/database\"])\n")
+	writeFixture("scripts/ci/test_probe.py", "import asyncio, subprocess\nsubprocess.check_output([\n    \"go\",\n    \"list\",\n    \"./...\",\n])\nasyncio.create_subprocess_exec(\"go\", \"list\", \"./cmd/database\")\nsubprocess.check_output([\"go\", \"list\", \"-f\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"build\", \"-buildvcs=false\", \"-buildvcs=true\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs\", \"false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs\", \"-f\", \"-buildvcs=false\", \"./cmd/database\"])\n")
 
 	violations := findBuildVCSViolations(t, dir)
 	wantSubstrings := []string{
@@ -70,6 +73,8 @@ func f() { _ = exec.Command("go", "build", "./cmd/database") }
 		"sample_test.go:10:",
 		"sample_test.go:11:",
 		"sample_test.go:12:",
+		"sample_test.go:13:",
+		"sample_test.go:14:",
 		"Makefile:5:",
 		"scripts/bad.sh:2:",
 		"scripts/bad.sh:3:",
@@ -83,10 +88,15 @@ func f() { _ = exec.Command("go", "build", "./cmd/database") }
 		"scripts/bad.sh:11:",
 		"scripts/bad.sh:12:",
 		"scripts/bad.sh:13:",
+		"scripts/bad.sh:14:",
+		"scripts/bad.sh:15:",
+		"scripts/bad.sh:16:",
 		"scripts/ci/test_probe.py:2:",
 		"scripts/ci/test_probe.py:7:",
 		"scripts/ci/test_probe.py:8:",
 		"scripts/ci/test_probe.py:9:",
+		"scripts/ci/test_probe.py:10:",
+		"scripts/ci/test_probe.py:11:",
 	}
 	if len(violations) != len(wantSubstrings) {
 		t.Fatalf("got %d violations (%v), want %d", len(violations), violations, len(wantSubstrings))
@@ -134,10 +144,7 @@ func argsDisableBuildVCS(args []string) bool {
 			continue
 		}
 		if arg == "-buildvcs" {
-			if i+1 < len(args) {
-				i++
-				disabled = args[i] == "false"
-			}
+			disabled = false
 			continue
 		}
 		if strings.Contains(arg, "=") || goBoolFlags[arg] {
@@ -290,9 +297,7 @@ def disables_buildvcs(args):
             i += 1
             continue
         if arg == "-buildvcs":
-            if i + 1 < len(args):
-                i += 1
-                disabled = args[i] == "false"
+            disabled = False
             i += 1
             continue
         if "=" in arg or arg in BOOL_FLAGS:
@@ -745,6 +750,8 @@ func stripCommandSubstitutions(s string, expandInSingleQuotes bool) string {
 			if end := findMatchingParen(s, i+2); end > i+2 {
 				if s[i+2:end] == "GO" {
 					out.WriteString("$(GO)")
+				} else {
+					out.WriteString("__subst__")
 				}
 				i = end
 				continue
@@ -752,6 +759,7 @@ func stripCommandSubstitutions(s string, expandInSingleQuotes bool) string {
 		}
 		if !inSingle && ch == '`' {
 			if end := findClosingBacktick(s, i+1); end > i+1 {
+				out.WriteString("__subst__")
 				i = end
 				continue
 			}
