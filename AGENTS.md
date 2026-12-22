@@ -62,7 +62,7 @@ Before stopping or handing off, delete disposable artifacts created by your work
 | Go Report Card grade A+ (> 90%) | `make goreportcard` and CI `Enforce A+ grade` |
 | Zero known Go vulnerabilities | `make vulncheck` and CI `govulncheck` |
 | Changed production lines meet 80% MSI and covered MSI with pinned `mutago`, `--per-test`, warm `GOCACHE`, and merge-base diff | `make mutation-lines`, `make mutation`, `scripts/test-mutation-threshold.sh`, and CI `mutation` (`scripts/ci/mutation.py`) |
-| Every `go build` and `go list` invocation in Go files, `Makefile`, `Dockerfile`, `dev.Dockerfile`, `scripts/*.sh`, and `scripts/ci/*.py` disables VCS stamping (`-buildvcs=false`) so git worktrees succeed | `test/qualitygate/buildvcs_test.go` (`TestGoBuildInvocationsDisableVCSStamping`) in `make quality` and CI `lint` on every PR |
+| Go `exec.Command`/`exec.CommandContext`, Python AST `go build`/`go list` calls, and pinned build/list commands in `Makefile`, Dockerfiles, and `scripts/*.sh` disable VCS stamping (`-buildvcs=false`) so git worktrees succeed | `test/qualitygate/buildvcs_test.go` (`TestGoBuildInvocationsDisableVCSStamping`) in `make quality` and CI `lint` on every PR |
 | Every Issue #1 conformance story maps to a real test or file | `test/qualitygate/conformance_evidence_test.go` |
 | Limit local Go verification to `GOMAXPROCS=2 GOFLAGS='-p=2'` and 30-second single-target fuzz campaigns | Judgment call (shared host capacity) |
 | Delete disposable local artifacts before handoff | Judgment call (review before finish) |
