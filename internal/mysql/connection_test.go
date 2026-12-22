@@ -17,7 +17,7 @@ func TestConversationCloseUnregistersAcceptedConnection(t *testing.T) {
 	if !registry.register(accepted) {
 		t.Fatal("register accepted connection")
 	}
-	conversation := newConversation(&Server{connections: registry}, accepted)
+	conversation := newConversation(&Server{connections: registry}, accepted, time.Time{})
 	conversation.connection = wrappedConnection{accepted}
 	conversation.close()
 	completed := make(chan struct{})
@@ -75,7 +75,7 @@ func TestRunStatementShowsOnlyExplainableStatementAsActive(t *testing.T) {
 	accepted, peer := net.Pipe()
 	defer accepted.Close()
 	defer peer.Close()
-	conversation := newConversation(server, accepted)
+	conversation := newConversation(server, accepted, time.Time{})
 	conversation.session = executor.session
 	query := "UPDATE items SET label = 'hopper' WHERE id = 7"
 

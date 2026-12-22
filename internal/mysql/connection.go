@@ -17,6 +17,7 @@ type conversation struct {
 	server            *Server
 	accepted          net.Conn
 	connection        net.Conn
+	handshakeDeadline time.Time
 	session           *session
 	queries           *queryExecutor
 	preparation       *preparedPreparation
@@ -60,9 +61,14 @@ const (
 	comResetConnection  byte = 0x1f
 )
 
-func newConversation(server *Server, connection net.Conn) *conversation {
-	conversation := &conversation{server: server, accepted: connection, connection: connection,
-		control: &conversationControl{}}
+func newConversation(server *Server, connection net.Conn, handshakeDeadline time.Time) *conversation {
+	conversation := &conversation{
+		server:            server,
+		accepted:          connection,
+		connection:        connection,
+		handshakeDeadline: handshakeDeadline,
+		control:           &conversationControl{},
+	}
 	conversation.control.activeQuery.Store("")
 	return conversation
 }
@@ -89,14 +95,17 @@ func (c *conversation) close() {
 }
 
 func (c *conversation) authenticate() bool {
+	if err := c.connection.SetDeadline(c.handshakeDeadline); err != nil {
+		return false
+	}
 	nonce := makeNonce()
 	c.connectionID = c.server.connections.allocateConnectionID()
 	if err := writePacket(c.connection, 0, handshake(c.server.config.Version, nonce, c.server.auth.tlsConfig != nil, c.connectionID)); err != nil {
 		return false
 	}
-	authentication, err := c.server.auth.authenticate(c.connection, nonce)
+	authentication, err := c.server.auth.authenticateWithDeadline(c.connection, nonce, c.handshakeDeadline)
 	if err != nil {
-		_ = writePacket(authentication.connection, authentication.nextSequence, mysqlError(err))
+		reportAuthenticationError(authentication, err)
 		return false
 	}
 	c.connection = authentication.connection
@@ -105,7 +114,7 @@ func (c *conversation) authenticate() bool {
 		return false
 	}
 	c.admitted = true
-	if err := writePacket(c.connection, authentication.nextSequence, okPacket()); err != nil {
+	if !finishAuthentication(c.connection, authentication.nextSequence) {
 		return false
 	}
 	c.session = newSession(c.server, authentication, c.connectionID)
@@ -115,6 +124,19 @@ func (c *conversation) authenticate() bool {
 	c.execution = &preparedExecution{c.session}
 	c.preparedLifecycle = &preparedLifecycle{c.session}
 	return true
+}
+
+func reportAuthenticationError(authentication authenticationResult, err error) {
+	if !errors.Is(err, errPacketTooLarge) {
+		_ = writePacket(authentication.connection, authentication.nextSequence, mysqlError(err))
+	}
+}
+
+func finishAuthentication(connection net.Conn, sequence byte) bool {
+	if err := writePacket(connection, sequence, okPacket()); err != nil {
+		return false
+	}
+	return connection.SetDeadline(time.Time{}) == nil
 }
 
 func newSession(server *Server, authentication authenticationResult, connectionID uint32) *session {
@@ -148,7 +170,7 @@ func (c *conversation) acceptCommand() bool {
 	watch := c.control.takeWatch()
 	idleRead := watch == nil
 	if idleRead {
-		watch = c.watchStatement()
+		watch = newStatementWatch(c.connection, c.server.config.MaxAllowedPacket)
 	}
 	pending := c.server.config.IdleTimeouts.await(c.session, c.connection, watch)
 	if pending == nil || (idleRead && !c.server.connections.acceptingWork()) {
@@ -215,7 +237,7 @@ func (c *conversation) runStatement(query string, run func(*queryexplanation.Run
 	}
 	recorder, finishExplanation := c.recordActiveExplanation(query)
 	defer finishExplanation()
-	watch := c.watchStatement()
+	watch := newStatementWatch(c.connection, c.server.config.MaxAllowedPacket)
 	c.control.setWatch(watch)
 	c.session.statementCancel = watch.cancelled
 	config := c.server.config
@@ -283,13 +305,13 @@ func (c *conversation) recordActiveExplanation(query string) (*queryexplanation.
 	return c.server.explanations.begin(c.session.connectionID, plan, c.session)
 }
 
-func (c *conversation) watchStatement() *statementWatch {
+func newStatementWatch(connection net.Conn, maximum int64) *statementWatch {
 	watch := &statementWatch{
 		finished:  make(chan *pendingCommand, 1),
 		cancelled: make(chan struct{}),
 	}
 	go func() {
-		pending := readPendingCommand(c.connection, c.server.config.MaxAllowedPacket)
+		pending := readPendingCommand(connection, maximum)
 		watch.cancelOnce.Do(func() { close(watch.cancelled) })
 		watch.finished <- pending
 	}()
