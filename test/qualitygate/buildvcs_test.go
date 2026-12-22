@@ -53,11 +53,11 @@ func probe(ctx context.Context) {
 import "os/exec"
 func f() { _ = exec.Command("go", "build", "./cmd/database") }
 `)
-	writeFixture("Makefile", "build:\n\t$(GO) build \\\n\t\t-buildvcs=false ./cmd/database\n")
+	writeFixture("Makefile", "build:\n\t$(GO) build \\\n\t\t-buildvcs=false ./cmd/database\nshow:\n\t@echo '$(shell $(GO) list ./...)'\n")
 	writeFixture("Dockerfile", "RUN go build \\\n    -trimpath -buildvcs=false ./cmd/database\n")
 	writeFixture("dev.Dockerfile", "FROM scratch\n")
-	writeFixture("scripts/bad.sh", "#!/bin/sh\ngo build ./cmd/database # -buildvcs=false\ngo list -buildvcs=false ./... && go build ./cmd/database\ngo build\npackages=\"$(go list ./...)\"\ngo list -buildvcs=false ./... & go build ./cmd/database\ngo build $(go list -buildvcs=false ./...)\n")
-	writeFixture("scripts/good.sh", "#!/bin/sh\ngo build \\\n  -buildvcs=false ./cmd/database 2>&1\npackages=\"$(go list -buildvcs=false ./...)\"\n")
+	writeFixture("scripts/bad.sh", "#!/bin/sh\ngo build ./cmd/database # -buildvcs=false\ngo list -buildvcs=false ./... && go build ./cmd/database\ngo build\npackages=\"$(go list ./...)\"\ngo list -buildvcs=false ./... & go build ./cmd/database\ngo build $(go list -buildvcs=false ./...)\ngo build `go list -buildvcs=false ./cmd/database`\ngo list -buildvcs=false ./... & go build>/dev/null\n")
+	writeFixture("scripts/good.sh", "#!/bin/sh\ngo build 2>&1 \\\n  -buildvcs=false ./cmd/database\npackages=\"$(go list -buildvcs=false ./...)\"\n")
 	writeFixture("scripts/ci/helper.py", "import subprocess\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs=false\", \"./...\"])\n")
 	writeFixture("scripts/ci/test_probe.py", "import subprocess\nsubprocess.check_output([\"go\", \"list\", \"./...\"])\n")
 
@@ -65,12 +65,15 @@ func f() { _ = exec.Command("go", "build", "./cmd/database") }
 	wantSubstrings := []string{
 		"sample_test.go:9:",
 		"sample_test.go:10:",
+		"Makefile:5:",
 		"scripts/bad.sh:2:",
 		"scripts/bad.sh:3:",
 		"scripts/bad.sh:4:",
 		"scripts/bad.sh:5:",
 		"scripts/bad.sh:6:",
 		"scripts/bad.sh:7:",
+		"scripts/bad.sh:8:",
+		"scripts/bad.sh:9:",
 		"scripts/ci/test_probe.py:2:",
 	}
 	if len(violations) != len(wantSubstrings) {
@@ -218,6 +221,7 @@ func findScriptBuildVCSViolations(t *testing.T, root string) []string {
 	for _, path := range candidates {
 		rel, _ := filepath.Rel(root, path)
 		isPython := filepath.Ext(path) == ".py"
+		expandInSingleQuotes := filepath.Base(path) == "Makefile"
 		for _, logical := range logicalLines(readFile(t, path)) {
 			code := stripTrailingComment(logical.text)
 			if code == "" {
@@ -225,11 +229,11 @@ func findScriptBuildVCSViolations(t *testing.T, root string) []string {
 			}
 			segments := []string{code}
 			if !isPython {
-				segments = splitShellSegments(code)
+				segments = splitShellSegments(code, expandInSingleQuotes)
 			}
 			for _, segment := range segments {
-				if !isPython && strings.Contains(segment, "$(") {
-					segment = stripCommandSubstitutions(segment)
+				if !isPython && (strings.Contains(segment, "$(") || strings.Contains(segment, "`")) {
+					segment = stripCommandSubstitutions(segment, expandInSingleQuotes)
 				}
 				if !segmentInvokesGoBuildOrList(segment, isPython) {
 					continue
@@ -299,7 +303,7 @@ func stripTrailingComment(line string) string {
 	return strings.TrimSpace(line)
 }
 
-func splitShellSegments(line string) []string {
+func splitShellSegments(line string, expandInSingleQuotes bool) []string {
 	var segments []string
 	var collect func(s string)
 	collect = func(s string) {
@@ -325,9 +329,16 @@ func splitShellSegments(line string) []string {
 				inDouble = !inDouble
 				continue
 			}
-			if !inSingle && ch == '$' && i+1 < len(s) && s[i+1] == '(' {
+			if (!inSingle || expandInSingleQuotes) && ch == '$' && i+1 < len(s) && s[i+1] == '(' {
 				if end := findMatchingParen(s, i+2); end > i+2 {
 					collect(s[i+2 : end])
+					i = end
+					continue
+				}
+			}
+			if !inSingle && ch == '`' {
+				if end := findClosingBacktick(s, i+1); end > i+1 {
+					collect(s[i+1 : end])
 					i = end
 					continue
 				}
@@ -351,6 +362,24 @@ func splitShellSegments(line string) []string {
 	}
 	collect(line)
 	return segments
+}
+
+func findClosingBacktick(s string, start int) int {
+	escaped := false
+	for i := start; i < len(s); i++ {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if s[i] == '\\' {
+			escaped = true
+			continue
+		}
+		if s[i] == '`' {
+			return i
+		}
+	}
+	return -1
 }
 
 func findMatchingParen(s string, start int) int {
@@ -422,6 +451,9 @@ func segmentInvokesGoBuildOrList(segment string, isPython bool) bool {
 		cmd := strings.TrimLeft(fields[i], "@-(")
 		if cmd == "go" || cmd == "$(GO)" || cmd == `"$GO"` || cmd == "$GO" {
 			sub := strings.TrimRight(fields[i+1], ")")
+			if idx := strings.IndexAny(sub, "><"); idx >= 0 {
+				sub = sub[:idx]
+			}
 			if sub == "build" || sub == "list" {
 				return true
 			}
@@ -430,10 +462,34 @@ func segmentInvokesGoBuildOrList(segment string, isPython bool) bool {
 	return false
 }
 
-func stripCommandSubstitutions(s string) string {
+func stripCommandSubstitutions(s string, expandInSingleQuotes bool) string {
 	var out strings.Builder
+	inSingle := false
+	inDouble := false
+	escaped := false
 	for i := 0; i < len(s); i++ {
-		if s[i] == '$' && i+1 < len(s) && s[i+1] == '(' {
+		ch := s[i]
+		if escaped {
+			escaped = false
+			out.WriteByte(ch)
+			continue
+		}
+		if ch == '\\' && !inSingle {
+			escaped = true
+			out.WriteByte(ch)
+			continue
+		}
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			out.WriteByte(ch)
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			out.WriteByte(ch)
+			continue
+		}
+		if (!inSingle || expandInSingleQuotes) && ch == '$' && i+1 < len(s) && s[i+1] == '(' {
 			if end := findMatchingParen(s, i+2); end > i+2 {
 				if s[i+2:end] == "GO" {
 					out.WriteString("$(GO)")
@@ -442,7 +498,13 @@ func stripCommandSubstitutions(s string) string {
 				continue
 			}
 		}
-		out.WriteByte(s[i])
+		if !inSingle && ch == '`' {
+			if end := findClosingBacktick(s, i+1); end > i+1 {
+				i = end
+				continue
+			}
+		}
+		out.WriteByte(ch)
 	}
 	return out.String()
 }
