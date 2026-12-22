@@ -21,8 +21,10 @@ processors and two concurrent package jobs:
 
 ```sh
 GOMAXPROCS=2 GOFLAGS='-p=2' make quality
-GOMAXPROCS=2 GOFLAGS='-p=2' make mutation
+GOMAXPROCS=2 GOFLAGS='-p=2' make mutation-lines
 ```
+
+Use `make mutation-lines` for production Go changes and `make mutation` when changing the mutation gate scripts, fixtures, or `Makefile`.
 
 Run only one fuzz campaign at a time. A campaign needs one package, one fuzz
 target, and a time limit. Use 30 seconds. For example:
