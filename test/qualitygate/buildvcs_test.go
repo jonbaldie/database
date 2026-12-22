@@ -100,14 +100,16 @@ func stringLiteralValue(expr ast.Expr) string {
 func checkShellAndMakefileBuilds(t *testing.T, root string) {
 	t.Helper()
 	candidates := []string{filepath.Join(root, "Makefile")}
-	scriptsDir := filepath.Join(root, "scripts")
-	entries, err := os.ReadDir(scriptsDir)
-	if err != nil {
-		t.Fatalf("read scripts directory: %v", err)
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() && filepath.Ext(entry.Name()) == ".sh" {
-			candidates = append(candidates, filepath.Join(scriptsDir, entry.Name()))
+	for _, dir := range []string{filepath.Join(root, "scripts"), filepath.Join(root, "scripts", "ci")} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("read %s: %v", dir, err)
+		}
+		for _, entry := range entries {
+			ext := filepath.Ext(entry.Name())
+			if !entry.IsDir() && (ext == ".sh" || ext == ".py") && !strings.HasPrefix(entry.Name(), "test_") {
+				candidates = append(candidates, filepath.Join(dir, entry.Name()))
+			}
 		}
 	}
 	for _, path := range candidates {
@@ -118,19 +120,23 @@ func checkShellAndMakefileBuilds(t *testing.T, root string) {
 			if line == "" || strings.HasPrefix(line, "#") {
 				continue
 			}
-			if !lineInvokesGoBuild(line) {
+			if !lineInvokesGoBuildOrList(line) {
 				continue
 			}
 			if !strings.Contains(line, "-buildvcs=false") {
-				t.Errorf("%s:%d: go build invocation must pass -buildvcs=false so git worktree builds succeed", rel, index+1)
+				t.Errorf("%s:%d: go build/list invocation must pass -buildvcs=false so git worktree runs succeed", rel, index+1)
 			}
 		}
 	}
 }
 
-func lineInvokesGoBuild(line string) bool {
-	for _, prefix := range []string{"go build ", "$(GO) build ", `"$GO" build `, "$GO build "} {
-		if strings.Contains(line, prefix) {
+func lineInvokesGoBuildOrList(line string) bool {
+	for _, pattern := range []string{
+		"go build ", "$(GO) build ", `"$GO" build `, "$GO build ",
+		"go list ", "$(GO) list ", `"$GO" list `, "$GO list ",
+		`"go", "build"`, `"go", "list"`,
+	} {
+		if strings.Contains(line, pattern) {
 			return true
 		}
 	}

@@ -22,7 +22,7 @@ func TestMessgoGateIsPinnedAndRunsWithQuality(t *testing.T) {
 	for _, want := range []string{
 		"MESSGO_VERSION := " + messgoVersion,
 		"MESSGO_MODULE := " + messgoModule,
-		"$(GO) list -f '{{.Dir}}' ./...",
+		"$(GO) list -buildvcs=false -f '{{.Dir}}' ./...",
 		"messgo:",
 		"$(GO) run $(MESSGO_MODULE)@$(MESSGO_VERSION) $(MESSGO_PATHS) text $(MESSGO_RULESET) --ignore-tests",
 		"quality: fmt-check vet test build messgo",
