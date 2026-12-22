@@ -192,30 +192,49 @@ if [[ -z "$(ls -A "$warm_gocache")" ]]; then
 fi
 echo "mutation threshold regression: unset GOCACHE reused go env GOCACHE"
 
-cat > slow_test.go <<'EOF'
+cat > 00_slow_test.go <<'EOF'
 package mutationprobe
 
 import (
+	"os"
 	"testing"
 	"time"
 )
 
 func TestSlowHealthySuite(t *testing.T) {
 	time.Sleep(11 * time.Second)
+	if path := os.Getenv("SLOW_RUNS_FILE"); path != "" {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := f.WriteString("done\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if !IsPositive(1) {
 		t.Fatal("expected positive")
 	}
 }
 EOF
-GITHUB_BASE_SHA="$local_base" "$gate_script" > "$temporary_directory/slow-suite.log" 2>&1
+slow_runs_file="$temporary_directory/slow-runs.log"
+SLOW_RUNS_FILE="$slow_runs_file" GITHUB_BASE_SHA="$local_base" "$gate_script" > "$temporary_directory/slow-suite.log" 2>&1
 if ! grep -Fq 'The mutation score is 100.00%' "$temporary_directory/slow-suite.log"; then
+	cat "$temporary_directory/slow-suite.log"
 	echo "mutation threshold regression: a healthy suite slower than ten seconds was rejected" >&2
 	exit 1
 fi
-echo "mutation threshold regression: the mutant budget follows the healthy baseline"
+slow_runs="$(wc -l < "$slow_runs_file" | tr -d ' ')"
+if (( slow_runs < 4 )); then
+	cat "$temporary_directory/slow-suite.log"
+	echo "mutation threshold regression: slow covering test completed only $slow_runs times (expected mutant runs to complete past 10s)" >&2
+	exit 1
+fi
+echo "mutation threshold regression: the mutant budget follows the healthy baseline ($slow_runs completed sleeps)"
 
 git checkout -q -- positive.go
-rm -f slow_test.go
+rm -f 00_slow_test.go
 git checkout -qb diverged-base "$base"
 printf 'package mutationprobe\n\nfunc Unchanged(n int) bool { return n > 200 }\n' > positive.go
 git add positive.go
