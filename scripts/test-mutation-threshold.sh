@@ -82,8 +82,9 @@ import (
 	"testing"
 )
 
-func TestUnrelatedDoesNotRunPerMutant(t *testing.T) {
-	path := os.Getenv("UNRELATED_RUNS_FILE")
+func recordTestRun(t *testing.T, envKey string) {
+	t.Helper()
+	path := os.Getenv(envKey)
 	if path == "" {
 		return
 	}
@@ -95,6 +96,10 @@ func TestUnrelatedDoesNotRunPerMutant(t *testing.T) {
 	if _, err := f.WriteString("run\n"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestUnrelatedDoesNotRunPerMutant(t *testing.T) {
+	recordTestRun(t, "UNRELATED_RUNS_FILE")
 }
 
 func TestIsPositiveBoundaries(t *testing.T) {
@@ -196,23 +201,13 @@ cat > 00_slow_test.go <<'EOF'
 package mutationprobe
 
 import (
-	"os"
 	"testing"
 	"time"
 )
 
 func TestSlowHealthySuite(t *testing.T) {
 	time.Sleep(11 * time.Second)
-	if path := os.Getenv("SLOW_RUNS_FILE"); path != "" {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer f.Close()
-		if _, err := f.WriteString("done\n"); err != nil {
-			t.Fatal(err)
-		}
-	}
+	recordTestRun(t, "SLOW_RUNS_FILE")
 	if !IsPositive(1) {
 		t.Fatal("expected positive")
 	}

@@ -81,35 +81,34 @@ class Selection(unittest.TestCase):
         self.assertEqual(target(["scripts/test-mutation-threshold.sh"]), "mutation")
         self.assertEqual(target(None), "mutation")
 
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", *args], check=True)
+
     def test_diff_includes_both_sides_of_rename(self):
         with temporary_repo():
-            def git(*args):
-                subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", *args], check=True)
-            git("init", "-q")
+            self.git("init", "-q")
             Path("old path").write_text("example\n")
-            git("add", ".")
-            git("commit", "-qm", "base")
-            git("mv", "old path", "new\npath")
-            git("commit", "-qm", "rename")
+            self.git("add", ".")
+            self.git("commit", "-qm", "base")
+            self.git("mv", "old path", "new\npath")
+            self.git("commit", "-qm", "rename")
             self.assertCountEqual(changed_paths("HEAD^"), ["old path", "new\npath"])
 
     def test_diff_ignores_diverged_base_commits(self):
         with temporary_repo():
-            def git(*args):
-                subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", *args], check=True)
-            git("init", "-q")
+            self.git("init", "-q")
             Path("shared.go").write_text("package p\n")
-            git("add", ".")
-            git("commit", "-qm", "base")
+            self.git("add", ".")
+            self.git("commit", "-qm", "base")
             base_branch = subprocess.check_output(["git", "rev-parse", "--abbrev-ref", "HEAD"], text=True).strip()
-            git("checkout", "-qb", "feature")
+            self.git("checkout", "-qb", "feature")
             Path("feature.go").write_text("package p\n")
-            git("add", ".")
-            git("commit", "-qm", "feature change")
-            git("checkout", "-q", base_branch)
+            self.git("add", ".")
+            self.git("commit", "-qm", "feature change")
+            self.git("checkout", "-q", base_branch)
             Path("base_only.go").write_text("package p\n")
-            git("add", ".")
-            git("commit", "-qm", "base only change")
+            self.git("add", ".")
+            self.git("commit", "-qm", "base only change")
             base_tip = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-            git("checkout", "-q", "feature")
+            self.git("checkout", "-q", "feature")
             self.assertEqual(changed_paths(base_tip), ["feature.go"])

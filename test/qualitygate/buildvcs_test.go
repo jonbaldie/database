@@ -70,8 +70,8 @@ func f() { _ = exec.Command("go", "build", "./cmd/database") }
 	writeFixture("Makefile", "build:\n\t$(GO) build \\\n\t\t-buildvcs=false -ldflags '$(LDFLAGS)' ./cmd/database\nshow:\n\t@echo '$(shell $(GO) list ./...)'\nprobe:\n\t$(GO) list -buildvcs=false $(EXTRA) -buildvcs=true ./cmd/database\nprobe_brace:\n\t$(GO) list -buildvcs=false ${EXTRA} -buildvcs=true ./cmd/database\n")
 	writeFixture("Dockerfile", "RUN go build \\\n    -trimpath -buildvcs=false -ldflags=\"-X a=${VERSION}\" ./cmd/database\n")
 	writeFixture("dev.Dockerfile", "FROM scratch\n")
-	writeFixture("scripts/bad.sh", "#!/bin/sh\ngo build ./cmd/database # -buildvcs=false\ngo list -buildvcs=false ./... && go build ./cmd/database\ngo build\npackages=\"$(go list ./...)\"\ngo list -buildvcs=false ./... & go build ./cmd/database\ngo build $(go list -buildvcs=false ./...)\ngo build `go list -buildvcs=false ./cmd/database`\ngo list -buildvcs=false ./... & go build>/dev/null\ngo list -f '$(go list -buildvcs=false {{.ImportPath}})' ./cmd/database\nif (( $# == 0 )); then go build ./cmd/database; fi\ngo list -f '-buildvcs=false' ./cmd/database\ngo build -buildvcs=false -buildvcs=true ./cmd/database\ngo list -buildvcs false ./cmd/database\ngo list -buildvcs -f '-buildvcs=false' ./cmd/database\ngo list >$(printf /dev/null) -f '-buildvcs=false' ./cmd/database\ngo list -modcacherw -f '-buildvcs=false' ./cmd/database\ngo list -f $(printf \"\") -buildvcs=false ./cmd/database\ngo list -buildvcs=false >$(printf /dev/null)< /dev/null -buildvcs=true ./cmd/database\ngo list -buildvcs=false $(printf \"\") -f $(printf fmt) -buildvcs=true ./cmd/database\ngo list -buildvcs=false >| /dev/null -buildvcs=true ./cmd/database\ngo list -buildvcs=false -modcacherw -buildvcs ./cmd/database\ngo list -buildvcs=false -f=$(printf \"fmt -buildvcs=true\") ./cmd/database\ngo list -buildvcs=false $(printf \"\")$(printf \"\") -buildvcs=true ./cmd/database\ngo list -buildvcs=false -f \"1\">|/dev/null -buildvcs=true ./cmd/database\ngo -C . list ./cmd/database\ngo -C . -- list ./cmd/database\ngo list -buildvcs=false -f=\\>$(printf \"fmt -buildvcs=true\") ./cmd/database\ngo list -buildvcs=false -f=\\>`printf \"fmt -buildvcs=true\"` ./cmd/database\ngo list \"$(printf %s -f=)-buildvcs=false\" ./cmd/database\ngo list \"`printf %s -f=`-buildvcs=false\" ./cmd/database\ngo -C cmd/database -- list -buildvcs=false -f=\\>|go list ./cmd/database\ngo list -buildvcs=\"$(printf %s false)\" ./cmd/database\n")
-	writeFixture("scripts/good.sh", "#!/bin/sh\ngo build 2>&1 \\\n  -buildvcs=false ./cmd/database\npackages=\"$(go list -buildvcs=false ./...)\"\ngo list -buildvcs=false -f '{{.ImportPath}}' ./cmd/database\ngo list -buildvcs=false>/dev/null ./cmd/database\ngo list -buildvcs -buildvcs=false ./cmd/database\ngo list >$(printf /dev/null) -buildvcs=false ./cmd/database\ngo list -modcacherw -buildvcs=false ./cmd/database\ngo list >| /dev/null -buildvcs=false ./cmd/database\ngo -C . list -buildvcs=false ./cmd/database\ngo -C . -- list -buildvcs=false ./cmd/database\ngo list -buildvcs=false -f='__unquoted_subst__' ./cmd/database\ngo list -buildvcs=false -f \"$(printf %s \"{{.Name}}\")\" ./cmd/database\ngo list -buildvcs=false -f=\"$(printf %s \"{{.Name}}\")\" ./cmd/database\ngo list -buildvcs=false -- \"$(printf %s ./cmd/database)\"\nname=$(basename \"$(\n    go list -buildvcs=false ./cmd/database\n)\")\n")
+	writeFixture("scripts/bad.sh", "#!/bin/sh\ngo build ./cmd/database # -buildvcs=false\ngo list -buildvcs=false ./... && go build ./cmd/database\ngo build\npackages=\"$(go list ./...)\"\ngo list -buildvcs=false ./... & go build ./cmd/database\ngo build $(go list -buildvcs=false ./...)\ngo build `go list -buildvcs=false ./cmd/database`\ngo list -buildvcs=false ./... & go build>/dev/null\ngo list -f '$(go list -buildvcs=false {{.ImportPath}})' ./cmd/database\nif (( $# == 0 )); then go build ./cmd/database; fi\ngo list -f '-buildvcs=false' ./cmd/database\ngo build -buildvcs=false -buildvcs=true ./cmd/database\ngo list -buildvcs false ./cmd/database\ngo list -buildvcs -f '-buildvcs=false' ./cmd/database\ngo list >$(printf /dev/null) -f '-buildvcs=false' ./cmd/database\ngo list -modcacherw -f '-buildvcs=false' ./cmd/database\ngo list -f $(printf \"\") -buildvcs=false ./cmd/database\ngo list -buildvcs=false >$(printf /dev/null)< /dev/null -buildvcs=true ./cmd/database\ngo list -buildvcs=false $(printf \"\") -f $(printf fmt) -buildvcs=true ./cmd/database\ngo list -buildvcs=false >| /dev/null -buildvcs=true ./cmd/database\ngo list -buildvcs=false -modcacherw -buildvcs ./cmd/database\ngo list -buildvcs=false -f=$(printf \"fmt -buildvcs=true\") ./cmd/database\ngo list -buildvcs=false $(printf \"\")$(printf \"\") -buildvcs=true ./cmd/database\ngo list -buildvcs=false -f \"1\">|/dev/null -buildvcs=true ./cmd/database\ngo -C . list ./cmd/database\ngo -C . -- list ./cmd/database\ngo list -buildvcs=false -f=\\>$(printf \"fmt -buildvcs=true\") ./cmd/database\ngo list -buildvcs=false -f=\\>`printf \"fmt -buildvcs=true\"` ./cmd/database\ngo list \"$(printf %s -f=)-buildvcs=false\" ./cmd/database\ngo list \"`printf %s -f=`-buildvcs=false\" ./cmd/database\ngo -C cmd/database -- list -buildvcs=false -f=\\>|go list ./cmd/database\ngo list -buildvcs=\"$(printf %s false)\" ./cmd/database\npkg=\"${PKG:-$(go list ./cmd/database)}\"\ngo list -buildvcs=false $EXTRA -buildvcs=true ./cmd/database\ngo list -buildvcs=false -f=\"${@}\" ./cmd/database\ngo list -buildvcs=false -f=\"${opts[@]}\" ./cmd/database\n")
+	writeFixture("scripts/good.sh", "#!/bin/sh\ngo build 2>&1 \\\n  -buildvcs=false ./cmd/database\npackages=\"$(go list -buildvcs=false ./...)\"\ngo list -buildvcs=false -f '{{.ImportPath}}' ./cmd/database\ngo list -buildvcs=false>/dev/null ./cmd/database\ngo list -buildvcs -buildvcs=false ./cmd/database\ngo list >$(printf /dev/null) -buildvcs=false ./cmd/database\ngo list -modcacherw -buildvcs=false ./cmd/database\ngo list >| /dev/null -buildvcs=false ./cmd/database\ngo -C . list -buildvcs=false ./cmd/database\ngo -C . -- list -buildvcs=false ./cmd/database\ngo list -buildvcs=false -f='__unquoted_subst__' ./cmd/database\ngo list -buildvcs=false -f \"$(printf %s \"{{.Name}}\")\" ./cmd/database\ngo list -buildvcs=false -f=\"$(printf %s \"{{.Name}}\")\" ./cmd/database\ngo list -buildvcs=false -- \"$(printf %s ./cmd/database)\"\ngo list -buildvcs=false \"./cmd/${NAME}\"\nname=$(basename \"$(\n    go list -buildvcs=false ./cmd/database\n)\")\n")
 	writeFixture("scripts/ci/helper.py", "import asyncio, subprocess\nsubprocess.check_output([\n    \"go\",\n    \"list\",\n    \"-buildvcs=false\",\n    \"./...\",\n])\nasyncio.create_subprocess_exec(\"go\", \"list\", \"-buildvcs=false\", \"./cmd/database\")\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-modcacherw\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"-C\", \".\", \"list\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"-C\", \".\", \"--\", \"list\", \"-buildvcs=false\", \"./cmd/database\"])\n")
 	writeFixture("scripts/ci/test_probe.py", "import asyncio, subprocess\nsubprocess.check_output([\n    \"go\",\n    \"list\",\n    \"./...\",\n])\nasyncio.create_subprocess_exec(\"go\", \"list\", \"./cmd/database\")\nsubprocess.check_output([\"go\", \"list\", \"-f\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"build\", \"-buildvcs=false\", \"-buildvcs=true\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs\", \"false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs\", \"-f\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-modcacherw\", \"-f\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs=false\", \"-modcacherw\", \"-buildvcs\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"-C\", \".\", \"list\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"-C\", \".\", \"--\", \"list\", \"./cmd/database\"])\n")
 
@@ -122,6 +122,10 @@ func f() { _ = exec.Command("go", "build", "./cmd/database") }
 		"scripts/bad.sh:31:",
 		"scripts/bad.sh:32:",
 		"scripts/bad.sh:33:",
+		"scripts/bad.sh:34:",
+		"scripts/bad.sh:35:",
+		"scripts/bad.sh:36:",
+		"scripts/bad.sh:37:",
 		"scripts/ci/test_probe.py:2:",
 		"scripts/ci/test_probe.py:7:",
 		"scripts/ci/test_probe.py:8:",
@@ -479,6 +483,9 @@ func shellWordsDisableBuildVCS(words []shellWord) bool {
 			return false
 		}
 		if w.quotedDynamic {
+			if w.firstDynamicPos > 0 && !strings.HasPrefix(w.text, "-") {
+				break
+			}
 			if isQuotedDynamicFlagValue(w) {
 				continue
 			}
@@ -613,6 +620,10 @@ func (l *shellLexer) scan(stopAtCloseParen bool) {
 			l.consumeDollarBrace(inSingle || inDouble)
 			continue
 		}
+		if !inSingle && ch == '$' && l.i+1 < len(l.s) && isShellVarStart(l.s[l.i+1]) {
+			l.consumeDollarVar(inDouble)
+			continue
+		}
 		if !inSingle && ch == '`' {
 			l.consumeBacktick(inDouble)
 			continue
@@ -710,6 +721,53 @@ func (l *shellLexer) consumeDollarBrace(quoted bool) {
 	}
 	if l.isMakefile && !isSimpleMakeVar(inner) {
 		l.commands = append(l.commands, lexShellCommands(inner, true)...)
+	} else if !l.isMakefile && (strings.Contains(inner, "$(") || strings.Contains(inner, "`")) {
+		l.commands = append(l.commands, lexShellCommands(inner, false)...)
+	}
+	if isMultiWordBraceExpansion(inner) {
+		l.markDynamic(false)
+		return
+	}
+	l.markDynamic(quoted)
+}
+
+func isMultiWordBraceExpansion(inner string) bool {
+	if inner == "@" || strings.Contains(inner, "[@]") {
+		return true
+	}
+	if len(inner) > 1 && inner[0] == '@' {
+		c := inner[1]
+		return !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')
+	}
+	return false
+}
+
+func isShellVarStart(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == '@' || c == '*'
+}
+
+func (l *shellLexer) consumeDollarVar(quoted bool) {
+	next := l.s[l.i+1]
+	if next == '@' || next == '*' {
+		l.i++
+		l.markDynamic(quoted && next != '@')
+		return
+	}
+	start := l.i + 1
+	end := start
+	for end < len(l.s) {
+		c := l.s[end]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			break
+		}
+		end++
+	}
+	name := l.s[start:end]
+	l.i = end - 1
+	if name == "GO" {
+		l.cur.WriteString("$GO")
+		l.hasToken = true
+		return
 	}
 	l.markDynamic(quoted)
 }
