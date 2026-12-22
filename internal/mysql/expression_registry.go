@@ -256,25 +256,38 @@ func lowerValue(text exprValue) (exprValue, error) {
 	return stringValue(strings.ToLower(text.s)), nil
 }
 
-func ltrimValue(text exprValue) (exprValue, error) {
-	if text.binary {
-		return binaryStringValue(strings.TrimLeft(text.s, " ")), nil
+func detachSubstring(original, sub string) string {
+	if len(sub) == 0 {
+		return ""
 	}
-	return stringValue(strings.TrimLeft(text.s, " ")), nil
+	if len(sub) == len(original) {
+		return sub
+	}
+	return strings.Clone(sub)
+}
+
+func ltrimValue(text exprValue) (exprValue, error) {
+	trimmed := detachSubstring(text.s, strings.TrimLeft(text.s, " "))
+	if text.binary {
+		return binaryStringValue(trimmed), nil
+	}
+	return stringValue(trimmed), nil
 }
 
 func rtrimValue(text exprValue) (exprValue, error) {
+	trimmed := detachSubstring(text.s, strings.TrimRight(text.s, " "))
 	if text.binary {
-		return binaryStringValue(strings.TrimRight(text.s, " ")), nil
+		return binaryStringValue(trimmed), nil
 	}
-	return stringValue(strings.TrimRight(text.s, " ")), nil
+	return stringValue(trimmed), nil
 }
 
 func trimValue(text exprValue) (exprValue, error) {
+	trimmed := detachSubstring(text.s, strings.Trim(text.s, " "))
 	if text.binary {
-		return binaryStringValue(strings.Trim(text.s, " ")), nil
+		return binaryStringValue(trimmed), nil
 	}
-	return stringValue(strings.Trim(text.s, " ")), nil
+	return stringValue(trimmed), nil
 }
 
 func reverseValue(text exprValue) (exprValue, error) {

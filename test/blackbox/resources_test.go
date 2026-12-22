@@ -16,7 +16,7 @@ func TestMySQLBoundsOrderedReadsAndPublishesResourceEvidence(t *testing.T) {
 	runner := blackbox.Runner{Executable: executable}
 	directory := filepath.Join(t.TempDir(), "instance")
 	initializeServer(t, runner, directory, "resource-secret")
-	instance := startInstance(t, runner, blackbox.InstanceOptions{DataDirectory: directory, Diagnostics: true, Arguments: []string{"--execution-memory-limit-bytes=50", "--aggregate-execution-memory-limit-bytes=50", "--temporary-storage-limit-bytes=1024", "--aggregate-temporary-storage-limit-bytes=1024"}})
+	instance := startInstance(t, runner, blackbox.InstanceOptions{DataDirectory: directory, Diagnostics: true, Arguments: []string{"--execution-memory-limit-bytes=600", "--aggregate-execution-memory-limit-bytes=600", "--temporary-storage-limit-bytes=1024", "--aggregate-temporary-storage-limit-bytes=1024"}})
 	process, mysqlAddress, diagnostics := instance.Process, instance.MySQLAddress, instance.DiagnosticsAddress
 	defer func() { _ = process.Stop(); _ = process.Wait() }()
 

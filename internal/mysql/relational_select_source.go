@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/jonbaldie/database/internal/catalog"
 )
@@ -249,7 +250,16 @@ func composedSourceResult(context, child *composedQueryContext, query string) (*
 	if context.planning {
 		return describeComposedSelect(child, query, nil)
 	}
-	return executeComposedSelect(child, query, nil)
+	result, err := executeComposedSelect(child, query, nil)
+	if err != nil {
+		return nil, err
+	}
+	result, err = boundedMaterializedQueryResult(context, result)
+	if err != nil {
+		return nil, err
+	}
+	addComposedCloser(context, result.close)
+	return result, nil
 }
 
 func relationalResultColumns(tableName, alias string, table catalog.Table, result *queryResult) []relationColumn {
@@ -680,7 +690,7 @@ type relationRowYield func(relationRow) error
 type relationRowIterator func(relationRowYield) error
 
 func (p *relationalSelectPlan) forEachSourceRow(yield relationRowYield) error {
-	return p.source.rowIterator()(func(row relationRow) error {
+	return p.source.rowIterator(p.session.statementResources())(func(row relationRow) error {
 		if err := p.session.checkStatementResources(); err != nil {
 			return err
 		}
@@ -688,19 +698,26 @@ func (p *relationalSelectPlan) forEachSourceRow(yield relationRowYield) error {
 	})
 }
 
-func (source relationalSource) rowIterator() relationRowIterator {
-	iterator := tableRowIterator(source.tables[0], source.runtime, 0)
+func (source relationalSource) rowIterator(resources *statementResources) relationRowIterator {
+	iterator := tableRowIterator(source.tables[0], source.runtime, 0, resources)
 	leftWidth := len(source.tables[0].columns)
 	leftTables := 1
 	for _, join := range source.joins {
-		iterator = joinedRowIterator(iterator, join, leftWidth, leftTables, source.runtime)
+		stage := joinStage{
+			join:       join,
+			leftWidth:  leftWidth,
+			leftTables: leftTables,
+			runtime:    source.runtime,
+			resources:  resources,
+		}
+		iterator = joinedRowIterator(iterator, stage)
 		leftWidth += len(join.right.columns)
 		leftTables++
 	}
 	return iterator
 }
 
-func tableRowIterator(table relationalTableSource, runtime *selectRuntimeBinding, scanIndex int) relationRowIterator {
+func tableRowIterator(table relationalTableSource, runtime *selectRuntimeBinding, scanIndex int, resources *statementResources) relationRowIterator {
 	return func(yield relationRowYield) error {
 		started := time.Now()
 		rows, err := indexScanRows(table)
@@ -713,12 +730,22 @@ func tableRowIterator(table relationalTableSource, runtime *selectRuntimeBinding
 			runtime.recordSourceScan(scanIndex, table, len(rows), bytes, elapsed)
 		}
 		for _, row := range rows {
-			if err := yield(relationRow{values: append([]string(nil), row.values...), lockKeys: []string{rowLockKey(row.values)}}); err != nil {
+			if err := yieldTableRow(resources, row.values, yield); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
+}
+
+func yieldTableRow(resources *statementResources, values []string, yield relationRowYield) error {
+	row := relationRow{values: append([]string(nil), values...), lockKeys: []string{rowLockKey(values)}}
+	release, err := reserveTransientRow(resources, row)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return yield(row)
 }
 
 type indexedRelationRow struct {
@@ -1094,76 +1121,96 @@ func writeIndexCacheKeyField(key *strings.Builder, value string) {
 	key.WriteString(value)
 }
 
-func joinedRowIterator(left relationRowIterator, join relationalJoin, leftWidth, leftTables int, runtime *selectRuntimeBinding) relationRowIterator {
-	if join.hash != nil {
-		return hashJoinedRowIterator(left, join, leftWidth, leftTables, runtime)
+type joinStage struct {
+	join       relationalJoin
+	leftWidth  int
+	leftTables int
+	runtime    *selectRuntimeBinding
+	resources  *statementResources
+	peakBytes  *int
+}
+
+func joinedRowIterator(left relationRowIterator, stage joinStage) relationRowIterator {
+	if stage.join.hash != nil {
+		return hashJoinedRowIterator(left, stage)
 	}
 	return func(yield relationRowYield) error {
 		started := time.Now()
-		inputRows, outputRows, outputBytes := 0, 0, 0
-		matchedRight := make([]bool, len(join.right.table.Rows))
+		inputRows, outputRows, peakBytes := 0, 0, 0
+		runStage := stage
+		runStage.peakBytes = &peakBytes
+		var matchedRight []bool
+		if runStage.join.kind == "right" {
+			bitmapBytes := int64(len(runStage.join.right.table.Rows))
+			if err := reserveStatementMemory(runStage.resources, bitmapBytes); err != nil {
+				return err
+			}
+			defer releaseStatementMemory(runStage.resources, bitmapBytes)
+			matchedRight = make([]bool, len(runStage.join.right.table.Rows))
+		}
 		if err := left(func(row relationRow) error {
-			inputRows += 1 + len(join.right.table.Rows)
+			inputRows += 1 + len(runStage.join.right.table.Rows)
 			rightStarted := time.Now()
-			err := yieldJoinedRows(row, join, matchedRight, func(row relationRow) error {
+			err := yieldJoinedRows(row, runStage, matchedRight, func(row relationRow) error {
 				outputRows++
-				outputBytes += relationRowMemory(row)
 				return yield(row)
 			})
-			runtime.recordSourceScan(leftTables, join.right, len(join.right.table.Rows), sourceRowBytes(join.right.table.Rows), time.Since(rightStarted))
+			runStage.runtime.recordSourceScan(runStage.leftTables, runStage.join.right, len(runStage.join.right.table.Rows), sourceRowBytes(runStage.join.right.table.Rows), time.Since(rightStarted))
 			return err
 		}); err != nil {
 			return err
 		}
-		if join.kind != "right" {
-			runtime.recordJoin(leftTables-1, inputRows, outputRows, outputBytes, time.Since(started))
+		if runStage.join.kind != "right" {
+			runStage.runtime.recordJoin(runStage.leftTables-1, inputRows, outputRows, peakBytes, time.Since(started))
 			return nil
 		}
 		if inputRows == 0 {
-			runtime.recordSourceScan(leftTables, join.right, len(join.right.table.Rows), sourceRowBytes(join.right.table.Rows), time.Since(started))
+			runStage.runtime.recordSourceScan(runStage.leftTables, runStage.join.right, len(runStage.join.right.table.Rows), sourceRowBytes(runStage.join.right.table.Rows), time.Since(started))
 		}
-		err := yieldUnmatchedRight(join.right.table.Rows, matchedRight, leftWidth, leftTables, func(row relationRow) error {
+		err := yieldUnmatchedRight(runStage, matchedRight, func(row relationRow) error {
 			outputRows++
-			outputBytes += relationRowMemory(row)
 			return yield(row)
 		})
-		runtime.recordJoin(leftTables-1, inputRows, outputRows, outputBytes, time.Since(started))
+		runStage.runtime.recordJoin(runStage.leftTables-1, inputRows, outputRows, peakBytes, time.Since(started))
 		return err
 	}
 }
 
-func hashJoinedRowIterator(left relationRowIterator, join relationalJoin, leftWidth, leftTables int, runtime *selectRuntimeBinding) relationRowIterator {
+func hashJoinedRowIterator(left relationRowIterator, stage joinStage) relationRowIterator {
 	return func(yield relationRowYield) error {
-		return runHashJoin(left, join, leftWidth, leftTables, runtime, yield)
+		return runHashJoin(left, stage, yield)
 	}
 }
 
 type hashJoinRun struct {
-	join                   relationalJoin
-	buckets                map[string][]int
-	matchedRight           []bool
-	yield                  relationRowYield
-	inputRows, outputRows  int
-	outputBytes, leftWidth int
-	leftTables             int
+	joinStage
+	buckets      map[string][]int
+	matchedRight []bool
+	yield        relationRowYield
+	inputRows    int
+	outputRows   int
 }
 
-func runHashJoin(left relationRowIterator, join relationalJoin, leftWidth, leftTables int, runtime *selectRuntimeBinding, yield relationRowYield) error {
+func runHashJoin(left relationRowIterator, stage joinStage, yield relationRowYield) error {
 	started, rightStarted := time.Now(), time.Now()
-	buckets, hashBytes, err := buildRightHashBuckets(join, leftWidth)
-	runtime.recordSourceScan(leftTables, join.right, len(join.right.table.Rows), sourceRowBytes(join.right.table.Rows), time.Since(rightStarted))
+	buckets, hashBytes, err := buildRightHashBuckets(stage.join, stage.leftWidth, stage.resources)
+	stage.runtime.recordSourceScan(stage.leftTables, stage.join.right, len(stage.join.right.table.Rows), sourceRowBytes(stage.join.right.table.Rows), time.Since(rightStarted))
 	if err != nil {
 		return err
 	}
+	defer releaseStatementMemory(stage.resources, int64(hashBytes))
+	peakBytes := 0
+	runStage := stage
+	runStage.peakBytes = &peakBytes
 	run := &hashJoinRun{
-		join: join, buckets: buckets, matchedRight: make([]bool, len(join.right.table.Rows)),
-		yield: yield, inputRows: len(join.right.table.Rows), leftWidth: leftWidth, leftTables: leftTables,
+		joinStage: runStage, buckets: buckets, matchedRight: make([]bool, len(runStage.join.right.table.Rows)),
+		yield: yield, inputRows: len(runStage.join.right.table.Rows),
 	}
 	err = left(run.yieldLeftRow)
 	if err == nil {
 		err = run.yieldRightRemainder()
 	}
-	runtime.recordJoin(leftTables-1, run.inputRows, run.outputRows, hashBytes+run.outputBytes, time.Since(started))
+	runStage.runtime.recordJoin(runStage.leftTables-1, run.inputRows, run.outputRows, hashBytes+peakBytes, time.Since(started))
 	return err
 }
 
@@ -1180,22 +1227,14 @@ func (run *hashJoinRun) yieldLeftRow(row relationRow) error {
 	if err != nil || matched || run.join.kind != "left" {
 		return err
 	}
-	return run.emit(appendNullRight(row, len(run.join.right.columns)))
+	return yieldCheckedJoinRow(run.joinStage, appendNullRight(row, len(run.join.right.columns)), run.emit)
 }
 
 func (run *hashJoinRun) yieldMatches(row relationRow, indexes []int) (bool, error) {
 	matched := false
 	for _, rightIndex := range indexes {
 		candidate := joinedCandidate(row, run.join.right.table.Rows[rightIndex])
-		ok, err := joinCandidateMatches(run.join, candidate)
-		if err != nil {
-			return false, err
-		}
-		if !ok {
-			continue
-		}
-		matched, run.matchedRight[rightIndex] = true, true
-		if err := run.emit(candidate); err != nil {
+		if err := emitJoinCandidate(run.joinStage, candidate, &matched, &run.matchedRight[rightIndex], run.emit); err != nil {
 			return false, err
 		}
 	}
@@ -1206,18 +1245,26 @@ func (run *hashJoinRun) yieldRightRemainder() error {
 	if run.join.kind != "right" {
 		return nil
 	}
-	return yieldUnmatchedRight(run.join.right.table.Rows, run.matchedRight, run.leftWidth, run.leftTables, run.emit)
+	return yieldUnmatchedRight(run.joinStage, run.matchedRight, run.emit)
 }
 
 func (run *hashJoinRun) emit(row relationRow) error {
 	run.outputRows++
-	run.outputBytes += relationRowMemory(row)
 	return run.yield(row)
 }
 
-func buildRightHashBuckets(join relationalJoin, leftWidth int) (map[string][]int, int, error) {
-	buckets := make(map[string][]int, len(join.right.table.Rows))
-	bytes := 0
+func buildRightHashBuckets(join relationalJoin, leftWidth int, resources *statementResources) (map[string][]int, int, error) {
+	bytes := len(join.right.table.Rows)
+	if err := reserveStatementMemory(resources, int64(bytes)); err != nil {
+		return nil, 0, err
+	}
+	releaseOnError := true
+	defer func() {
+		if releaseOnError {
+			releaseStatementMemory(resources, int64(bytes))
+		}
+	}()
+	buckets := make(map[string][]int)
 	for index, values := range join.right.table.Rows {
 		row := relationRow{values: make([]string, leftWidth, leftWidth+len(values))}
 		row.values = append(row.values, values...)
@@ -1228,10 +1275,46 @@ func buildRightHashBuckets(join relationalJoin, leftWidth int) (map[string][]int
 		if !present {
 			continue
 		}
-		buckets[key] = append(buckets[key], index)
-		bytes += len(key) + 8
+		entryBytes, err := appendRightHashBucket(buckets, key, index, resources)
+		if err != nil {
+			return nil, 0, err
+		}
+		bytes += entryBytes
 	}
+	releaseOnError = false
 	return buckets, bytes, nil
+}
+
+const (
+	relationStringHeaderBytes = int(unsafe.Sizeof(""))
+	resultRowExtraStructBytes = int(unsafe.Sizeof(relationalResultRow{})) - int(unsafe.Sizeof(relationRow{}))
+	exprValueBytes            = int(unsafe.Sizeof(exprValue{}))
+	hashBucketEntryOverhead   = relationStringHeaderBytes + int(unsafe.Sizeof([]int(nil)))
+	hashBucketIndexBytes      = int(unsafe.Sizeof(int(0)))
+)
+
+func appendRightHashBucket(buckets map[string][]int, key string, index int, resources *statementResources) (int, error) {
+	reserved := 0
+	existing, exists := buckets[key]
+	if !exists {
+		entryBytes := len(key) + hashBucketEntryOverhead
+		if err := reserveStatementMemory(resources, int64(entryBytes)); err != nil {
+			return 0, err
+		}
+		reserved += entryBytes
+	}
+	prevCap := cap(existing)
+	updated := append(existing, index)
+	buckets[key] = updated
+	if delta := cap(updated) - prevCap; delta > 0 {
+		growBytes := delta * hashBucketIndexBytes
+		if err := reserveStatementMemory(resources, int64(growBytes)); err != nil {
+			releaseStatementMemory(resources, int64(reserved))
+			return 0, err
+		}
+		reserved += growBytes
+	}
+	return reserved, nil
 }
 
 func relationalHashKey(operand relationOperand, comparison characterType, row relationRow) (string, bool, error) {
@@ -1250,14 +1333,21 @@ func relationalHashKey(operand relationOperand, comparison characterType, row re
 }
 
 func joinedCandidate(left relationRow, right []string) relationRow {
-	return relationRow{
-		values:   append(append([]string(nil), left.values...), right...),
-		lockKeys: append(append([]string(nil), left.lockKeys...), rowLockKey(right)),
-	}
+	values := make([]string, len(left.values)+len(right))
+	copy(values, left.values)
+	copy(values[len(left.values):], right)
+	lockKeys := make([]string, len(left.lockKeys)+1)
+	copy(lockKeys, left.lockKeys)
+	lockKeys[len(left.lockKeys)] = rowLockKey(right)
+	return relationRow{values: values, lockKeys: lockKeys}
+}
+
+func relationRowHeaderMemory(row relationRow) int {
+	return int(unsafe.Sizeof(relationRow{})) + (cap(row.values)+cap(row.lockKeys))*relationStringHeaderBytes
 }
 
 func relationRowMemory(row relationRow) int {
-	bytes := 0
+	bytes := relationRowHeaderMemory(row)
 	for _, value := range row.values {
 		bytes += len(value)
 	}
@@ -1265,6 +1355,73 @@ func relationRowMemory(row relationRow) int {
 		bytes += len(key)
 	}
 	return bytes
+}
+
+func resultRowHeaderMemory(result relationalResultRow) int {
+	return resultRowExtraStructBytes +
+		cap(result.values)*relationStringHeaderBytes +
+		cap(result.nulls) +
+		(cap(result.projections)+cap(result.orders))*exprValueBytes +
+		relationRowHeaderMemory(result.source)
+}
+
+func projectedResultRowSlicesMemory(result relationalResultRow) int {
+	return cap(result.values)*relationStringHeaderBytes +
+		cap(result.nulls) +
+		(cap(result.projections)+cap(result.orders))*exprValueBytes
+}
+
+func projectedResultRowHeaderMemory(result relationalResultRow) int {
+	return int(unsafe.Sizeof(relationalResultRow{})) + projectedResultRowSlicesMemory(result)
+}
+
+func joinedRowMemory(row relationRow) int {
+	bytes := relationRowHeaderMemory(row)
+	if len(row.lockKeys) > 0 {
+		bytes += len(row.lockKeys[len(row.lockKeys)-1])
+	}
+	return bytes
+}
+
+func joinCandidateLockKey(row relationRow) string {
+	if len(row.lockKeys) == 0 {
+		return ""
+	}
+	return row.lockKeys[len(row.lockKeys)-1]
+}
+
+func (stage joinStage) recordPeak(row relationRow) {
+	if stage.peakBytes != nil {
+		*stage.peakBytes = max(*stage.peakBytes, joinedRowMemory(row))
+	}
+}
+
+func yieldCheckedJoinRow(stage joinStage, row relationRow, yield relationRowYield) error {
+	release, err := reserveTransientRow(stage.resources, row)
+	if err != nil {
+		return err
+	}
+	defer release()
+	stage.recordPeak(row)
+	return yield(row)
+}
+
+func emitJoinCandidate(stage joinStage, candidate relationRow, matched, rightMatched *bool, yield relationRowYield) error {
+	release, err := reserveTransientRow(stage.resources, candidate)
+	if err != nil {
+		return err
+	}
+	defer release()
+	stage.recordPeak(candidate)
+	ok, err := joinCandidateMatches(stage.join, candidate)
+	if err != nil || !ok {
+		return err
+	}
+	*matched = true
+	if rightMatched != nil {
+		*rightMatched = true
+	}
+	return yield(candidate)
 }
 
 func sourceRowBytes(rows [][]string) int {
@@ -1277,34 +1434,30 @@ func sourceRowBytes(rows [][]string) int {
 	return bytes
 }
 
-func yieldJoinedRows(left relationRow, join relationalJoin, matchedRight []bool, yield relationRowYield) error {
+func yieldJoinedRows(left relationRow, stage joinStage, matchedRight []bool, yield relationRowYield) error {
 	matched := false
-	for rightIndex, values := range join.right.table.Rows {
+	for rightIndex, values := range stage.join.right.table.Rows {
 		candidate := joinedCandidate(left, values)
-		ok, err := joinCandidateMatches(join, candidate)
-		if err != nil {
-			return err
+		var rightMatched *bool
+		if matchedRight != nil {
+			rightMatched = &matchedRight[rightIndex]
 		}
-		if !ok {
-			continue
-		}
-		matched, matchedRight[rightIndex] = true, true
-		if err := yield(candidate); err != nil {
+		if err := emitJoinCandidate(stage, candidate, &matched, rightMatched, yield); err != nil {
 			return err
 		}
 	}
-	if !matched && join.kind == "left" {
-		return yield(appendNullRight(left, len(join.right.columns)))
+	if !matched && stage.join.kind == "left" {
+		return yieldCheckedJoinRow(stage, appendNullRight(left, len(stage.join.right.columns)), yield)
 	}
 	return nil
 }
 
-func yieldUnmatchedRight(rows [][]string, matched []bool, leftWidth, leftTables int, yield relationRowYield) error {
-	for index, values := range rows {
+func yieldUnmatchedRight(stage joinStage, matched []bool, yield relationRowYield) error {
+	for index, values := range stage.join.right.table.Rows {
 		if matched[index] {
 			continue
 		}
-		if err := yield(appendNullLeft(values, leftWidth, leftTables)); err != nil {
+		if err := yieldCheckedJoinRow(stage, appendNullLeft(values, stage.leftWidth, stage.leftTables), yield); err != nil {
 			return err
 		}
 	}

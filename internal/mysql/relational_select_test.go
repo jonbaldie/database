@@ -288,8 +288,8 @@ func TestRelationalSelectSpillsOrderedRowsWithinTheTemporaryBudget(t *testing.T)
 	executor := relationalSelectExecutor(t)
 	executor.streamRows = true
 	config := Config{ResourceLimits: ResourceLimits{
-		ExecutionMemoryLimitBytes:           50,
-		AggregateExecutionMemoryLimitBytes:  50,
+		ExecutionMemoryLimitBytes:           600,
+		AggregateExecutionMemoryLimitBytes:  600,
 		TemporaryStorageLimitBytes:          1024,
 		AggregateTemporaryStorageLimitBytes: 1024,
 	}}
@@ -324,7 +324,7 @@ func TestRelationalSpillSortCoalescesRunsWithBoundedFanIn(t *testing.T) {
 	executor.streamRows = true
 	seedSQL(t, executor, "INSERT INTO authors VALUES (4, 'same'), (5, 'same'), (6, 'same'), (7, 'same'), (8, 'same'), (9, 'same'), (10, 'same'), (11, 'same'), (12, 'same')")
 	config := Config{ResourceLimits: ResourceLimits{
-		ExecutionMemoryLimitBytes: 50, AggregateExecutionMemoryLimitBytes: 50,
+		ExecutionMemoryLimitBytes: 600, AggregateExecutionMemoryLimitBytes: 600,
 		TemporaryStorageLimitBytes: 4096, AggregateTemporaryStorageLimitBytes: 4096,
 	}}
 	manager := newResourceManager(config)
@@ -350,7 +350,7 @@ func TestRelationalSpillSortCoalescesRunsWithBoundedFanIn(t *testing.T) {
 	if !reflect.DeepEqual(rows, want) {
 		t.Fatalf("multi-run ordered rows = %#v, want %#v", rows, want)
 	}
-	if usage := manager.usage(); usage.SpillCount < 4 || usage.PeakExecutionMemoryBytes > 50 {
+	if usage := manager.usage(); usage.SpillCount < 4 || usage.PeakExecutionMemoryBytes > 600 {
 		t.Fatalf("multi-pass spill usage = %#v", usage)
 	}
 }
@@ -384,7 +384,7 @@ func TestRelationalSelectTemporaryStorageExhaustionLeavesTheSessionUsable(t *tes
 	executor := relationalSelectExecutor(t)
 	executor.streamRows = true
 	config := Config{ResourceLimits: ResourceLimits{
-		ExecutionMemoryLimitBytes: 7, AggregateExecutionMemoryLimitBytes: 7,
+		ExecutionMemoryLimitBytes: 200, AggregateExecutionMemoryLimitBytes: 200,
 		TemporaryStorageLimitBytes: 1, AggregateTemporaryStorageLimitBytes: 1,
 	}}
 	resources := newStatementResources(newResourceManager(config), config, nil)

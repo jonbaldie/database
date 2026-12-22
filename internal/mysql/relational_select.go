@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/jonbaldie/database/internal/catalog"
 	"github.com/jonbaldie/database/internal/queryexplanation"
@@ -332,8 +333,8 @@ func executeRelationalSelectContext(s *relationExecutor, query string, outer *ou
 }
 
 func executeRelationalSelectPlan(plan *relationalSelectPlan, streamRows bool) (*queryResult, error) {
-	if result, ok := tryRelationalPointLookup(plan); ok {
-		return result, nil
+	if result, ok, err := tryRelationalPointLookup(plan); ok {
+		return result, err
 	}
 	if plan.supportsSpillSort() {
 		return plan.spilledSortResult()
@@ -344,32 +345,78 @@ func executeRelationalSelectPlan(plan *relationalSelectPlan, streamRows bool) (*
 	if plan.source.locking != nil {
 		return executeLockingRelationalSelect(plan)
 	}
-	resultRows, err := collectRelationalResultRows(plan)
+	resultRows, release, err := collectRelationalResultRows(plan)
 	if err != nil {
 		return nil, err
 	}
-	return plan.result(plan.shapeRows(resultRows)), nil
+	shaped, err := plan.shapeRows(resultRows)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return finalizeMaterializedResult(plan, shaped, release)
 }
 
-func tryRelationalPointLookup(plan *relationalSelectPlan) (*queryResult, bool) {
+func materializedResultOverhead(rows []relationalResultRow) (int, int64) {
+	overhead := int64(len(rows)) * (int64(unsafe.Sizeof([]string{})) + int64(unsafe.Sizeof([]bool{})))
+	cellCount := 0
+	for _, row := range rows {
+		overhead += int64(len(row.nulls)) + int64(2*len(row.values))*int64(relationStringHeaderBytes)
+		cellCount += len(row.values)
+	}
+	return cellCount, overhead
+}
+
+func finalizeMaterializedResult(plan *relationalSelectPlan, rows []relationalResultRow, release func()) (*queryResult, error) {
+	resources := plan.session.statementResources()
+	cellCount, overhead := materializedResultOverhead(rows)
+	if err := reserveStatementMemory(resources, overhead); err != nil {
+		release()
+		return nil, err
+	}
+	result := plan.result(rows)
+	resultRelease, err := acquirePreReservedQueryResultMemory(resources, result.rows, cellCount, overhead)
+	release()
+	if err != nil {
+		return nil, err
+	}
+	attachResultRelease(result, resultRelease)
+	return result, nil
+}
+
+func tryRelationalPointLookup(plan *relationalSelectPlan) (*queryResult, bool, error) {
 	rows, ok := tryPointLookup(plan)
 	if !ok {
-		return nil, false
+		return nil, false, nil
 	}
-	return plan.result(rows), true
+	result := plan.result(rows)
+	release, err := acquireQueryResultMemory(plan.session.statementResources(), result.rows, result.nulls)
+	if err != nil {
+		return nil, true, err
+	}
+	attachResultRelease(result, release)
+	return result, true, nil
 }
 
 func executeLockingRelationalSelect(plan *relationalSelectPlan) (*queryResult, error) {
 	locks := plan.session.server.locks.snapshot(plan.session)
-	resultRows, err := collectRelationalResultRows(plan)
+	resultRows, release, err := collectRelationalResultRows(plan)
 	if err == nil {
 		resultRows, err = lockRelationalResultRows(plan, resultRows)
+		if err != nil {
+			release()
+		}
 	}
-	if err != nil {
+	if err == nil {
+		result, err := finalizeMaterializedResult(plan, resultRows, release)
+		if err == nil {
+			return result, nil
+		}
 		plan.session.server.locks.restore(plan.session, locks)
 		return nil, err
 	}
-	return plan.result(resultRows), nil
+	plan.session.server.locks.restore(plan.session, locks)
+	return nil, err
 }
 
 func (p *relationalSelectPlan) hasRuntimeSubqueries() bool {
@@ -393,24 +440,29 @@ func (p *relationalSelectPlan) requiresMaterialization() bool {
 	return p.hasRuntimeSubqueries() || p.hasAggregateOrWindow()
 }
 
-func collectRelationalResultRows(plan *relationalSelectPlan) ([]relationalResultRow, error) {
+func collectRelationalResultRows(plan *relationalSelectPlan) ([]relationalResultRow, func(), error) {
 	if plan.hasAggregateOrWindow() {
 		return collectAggregateOrWindowRows(plan)
 	}
 	started := time.Now()
 	sourceRows := 0
 	matchedRows := 0
-	resultMemoryBytes := 0
+	var headerReserved, spareReserved int64
+	resources := plan.session.statementResources()
 	resultRows := make([]relationalResultRow, 0)
+	release := func() {
+		releaseStatementMemory(resources, headerReserved+spareReserved)
+		for _, row := range resultRows {
+			releaseResultStrings(resources, row)
+		}
+		headerReserved, spareReserved, resultRows = 0, 0, nil
+	}
 	err := plan.forEachSourceRow(func(row relationRow) error {
 		sourceRows++
 		if plan.where != nil {
 			matched, err := predicateMatches(plan.where, row)
-			if err != nil {
+			if err != nil || !matched {
 				return err
-			}
-			if !matched {
-				return nil
 			}
 		}
 		matchedRows++
@@ -418,14 +470,20 @@ func collectRelationalResultRows(plan *relationalSelectPlan) ([]relationalResult
 		if err != nil {
 			return err
 		}
+		header, err := acquireRetainedResult(resources, result)
+		if err != nil {
+			return err
+		}
+		headerReserved += header
 		resultRows = append(resultRows, result)
-		resultMemoryBytes += relationalResultRowMemory(result)
-		return plan.session.observeBufferedMemory(resultMemoryBytes)
+		return syncSliceSpareCapacity(resources, &spareReserved, cap(resultRows)-len(resultRows), unsafe.Sizeof(relationalResultRow{}))
 	})
-	if err == nil {
-		plan.recordReadPipeline(sourceRows, matchedRows, resultRows, time.Since(started))
+	if err != nil {
+		release()
+		return nil, nil, err
 	}
-	return resultRows, err
+	plan.recordReadPipeline(sourceRows, matchedRows, resultRows, time.Since(started))
+	return resultRows, release, nil
 }
 
 func (p *relationalSelectPlan) recordReadPipeline(sourceRows, matchedRows int, resultRows []relationalResultRow, elapsed time.Duration) {
@@ -474,10 +532,18 @@ func relationalResultRowMemory(row relationalResultRow) int {
 
 func lockRelationalResultRows(plan *relationalSelectPlan, rows []relationalResultRow) ([]relationalResultRow, error) {
 	if plan.source.locking.policy == lockSkip {
-		rows = distinctRelationalRows(rows, plan.distinct, plan.projection, plan.source.columns)
+		var err error
+		rows, err = distinctRelationalRows(rows, plan.distinct, plan.projection, plan.source.columns, plan.session.statementResources())
+		if err != nil {
+			return nil, err
+		}
 		return lockSkippedRelationalRows(plan, sortRelationalRows(rows, plan.order, plan.source.columns))
 	}
-	return lockReturnedRelationalRows(plan, plan.shapeRows(rows))
+	shaped, err := plan.shapeRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	return lockReturnedRelationalRows(plan, shaped)
 }
 
 func lockReturnedRelationalRows(plan *relationalSelectPlan, rows []relationalResultRow) ([]relationalResultRow, error) {
@@ -519,20 +585,21 @@ func lockSkippedReturnedRows(plan *relationalSelectPlan, rows []relationalResult
 	if plan.limit.present && plan.limit.count < count {
 		count = plan.limit.count
 	}
-	locked := make([]relationalResultRow, 0, count)
-	for _, row := range rows {
-		if len(locked) == count {
+	kept := 0
+	for index := range rows {
+		if kept == count {
 			break
 		}
-		acquired, err := plan.source.locking.acquire(plan, row.source)
+		acquired, err := plan.source.locking.acquire(plan, rows[index].source)
 		if err != nil {
 			return nil, err
 		}
 		if acquired {
-			locked = append(locked, row)
+			rows[kept], rows[index] = rows[index], rows[kept]
+			kept++
 		}
 	}
-	return locked, nil
+	return rows[:kept], nil
 }
 
 var errStopRelationStream = errors.New("relational row stream complete")
@@ -554,11 +621,16 @@ func (p *relationalSelectPlan) streamingResult() *queryResult {
 
 func (s *relationalResultStream) rows(yield func([]string, []bool) error) error {
 	if s.plan.distinct || len(s.plan.order) > 0 {
-		rows, err := collectRelationalResultRows(s.plan)
+		rows, release, err := collectRelationalResultRows(s.plan)
 		if err != nil {
 			return err
 		}
-		return s.yieldRows(s.plan.shapeRows(rows), yield)
+		defer release()
+		shaped, err := s.plan.shapeRows(rows)
+		if err != nil {
+			return err
+		}
+		return s.yieldRows(shaped, yield)
 	}
 	started := time.Now()
 	defer func() { s.recordRuntime(time.Since(started)) }()
@@ -620,7 +692,7 @@ func (s *relationalResultStream) yieldSourceRow(row relationRow, yield func([]st
 }
 
 func (s *relationalResultStream) yieldDeliveredRow(values []string, nulls []bool, yield func([]string, []bool) error) error {
-	release, err := s.plan.session.reserveDeliveredRow(queryResultMemory([][]string{values}, [][]bool{nulls}))
+	release, err := s.plan.session.reserveDeliveredRow(values, nulls)
 	if err != nil {
 		return err
 	}
@@ -1219,8 +1291,12 @@ func copyResultRows(rows []relationalResultRow) ([][]string, [][]bool) {
 	resultRows := make([][]string, len(rows))
 	nulls := make([][]bool, len(rows))
 	for index, row := range rows {
-		resultRows[index] = append([]string(nil), row.values...)
-		nulls[index] = append([]bool(nil), row.nulls...)
+		values := make([]string, len(row.values))
+		copy(values, row.values)
+		rowNulls := make([]bool, len(row.nulls))
+		copy(rowNulls, row.nulls)
+		resultRows[index] = values
+		nulls[index] = rowNulls
 	}
 	return resultRows, nulls
 }

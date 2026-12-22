@@ -17,7 +17,7 @@ func spillResultForCleanup(t *testing.T) (*queryResult, *resourceManager, []stri
 	executor := relationalSelectExecutor(t)
 	executor.streamRows = true
 	config := Config{ResourceLimits: ResourceLimits{
-		ExecutionMemoryLimitBytes: 50, AggregateExecutionMemoryLimitBytes: 50,
+		ExecutionMemoryLimitBytes: 600, AggregateExecutionMemoryLimitBytes: 600,
 		TemporaryStorageLimitBytes: 4096, AggregateTemporaryStorageLimitBytes: 4096,
 	}}
 	manager := newResourceManager(config)

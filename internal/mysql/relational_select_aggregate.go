@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/jonbaldie/database/internal/catalog"
 	"github.com/jonbaldie/database/internal/queryexplanation"
@@ -1475,17 +1476,37 @@ func nullableAggregateMetadata(aggregate relationalAggregate, columns []relation
 	return metadata, nil
 }
 
-func collectAggregateOrWindowRows(plan *relationalSelectPlan) ([]relationalResultRow, error) {
-	sourceRows, err := collectFilteredSourceRows(plan)
+func collectAggregateOrWindowRows(plan *relationalSelectPlan) ([]relationalResultRow, func(), error) {
+	sourceRows, releaseSource, err := collectFilteredSourceRows(plan)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	rows, releaseExtra, err := evaluateAggregateOrWindowRows(plan, sourceRows)
+	if err != nil {
+		releaseSource()
+		return nil, nil, err
+	}
+	return rows, func() {
+		releaseExtra()
+		releaseSource()
+	}, nil
+}
+
+func evaluateAggregateOrWindowRows(plan *relationalSelectPlan, sourceRows []relationRow) ([]relationalResultRow, func(), error) {
 	if plan.hasAggregate() || len(plan.aggregation.groups) > 0 || plan.aggregation.having != "" {
-		rows, err := collectGroupedRows(plan, sourceRows)
+		rows, releaseGroups, err := collectGroupedRows(plan, sourceRows)
 		if err != nil || !plan.hasWindow() {
-			return rows, err
+			return rows, releaseGroups, err
 		}
-		return plan.applyWindowsToGroupedRows(rows)
+		rows, releaseWindow, err := plan.applyWindowsToGroupedRows(rows)
+		if err != nil {
+			releaseGroups()
+			return nil, nil, err
+		}
+		return rows, func() {
+			releaseWindow()
+			releaseGroups()
+		}, nil
 	}
 	return collectWindowRows(plan, sourceRows)
 }
@@ -1575,20 +1596,27 @@ func windowOrderKey(orders []queryexplanation.Order) string {
 	return strings.Join(parts, "\x01")
 }
 
-func (p *relationalSelectPlan) applyWindowsToGroupedRows(rows []relationalResultRow) ([]relationalResultRow, error) {
+func (p *relationalSelectPlan) applyWindowsToGroupedRows(rows []relationalResultRow) ([]relationalResultRow, func(), error) {
 	started := time.Now()
-	if err := p.applyWindows(rows); err != nil {
-		return nil, err
+	tracker := &windowMemoryTracker{resources: p.session.statementResources()}
+	if err := p.applyWindows(rows, tracker); err != nil {
+		tracker.release()
+		return nil, nil, err
 	}
 	for index := range rows {
 		if err := p.projectAggregateOrderValues(rows[index].group, &rows[index]); err != nil {
-			return nil, err
+			tracker.release()
+			return nil, nil, err
+		}
+		if err := tracker.reserveOrders(rows[index].orders); err != nil {
+			tracker.release()
+			return nil, nil, err
 		}
 	}
 	if p.runtime != nil {
 		p.runtime.record(p.runtime.window, len(rows), len(rows), 0, 0, 0, resultMemory(rows), time.Since(started))
 	}
-	return rows, nil
+	return rows, tracker.release, nil
 }
 
 func (p *relationalSelectPlan) hasAggregate() bool {
@@ -1600,81 +1628,162 @@ func (p *relationalSelectPlan) hasAggregate() bool {
 	return false
 }
 
-func collectFilteredSourceRows(plan *relationalSelectPlan) ([]relationRow, error) {
+func collectFilteredSourceRows(plan *relationalSelectPlan) ([]relationRow, func(), error) {
 	started := time.Now()
 	inputRows := 0
-	memoryBytes := 0
+	var headerReserved, spareReserved int64
+	resources := plan.session.statementResources()
 	rows := make([]relationRow, 0)
+	release := func() {
+		releaseStatementMemory(resources, headerReserved+spareReserved)
+		for _, row := range rows {
+			releaseRetainedRow(resources, row)
+		}
+		headerReserved, spareReserved, rows = 0, 0, nil
+	}
 	err := plan.forEachSourceRow(func(row relationRow) error {
 		inputRows++
-		if plan.where == nil {
-			rows = append(rows, row)
-			memoryBytes += relationRowMemory(row)
-			return plan.session.observeBufferedMemory(memoryBytes)
+		if plan.where != nil {
+			matched, err := predicateMatches(plan.where, row)
+			if err != nil || !matched {
+				return err
+			}
 		}
-		matched, err := predicateMatches(plan.where, row)
-		if err == nil && matched {
-			rows = append(rows, row)
-			memoryBytes += relationRowMemory(row)
-			err = plan.session.observeBufferedMemory(memoryBytes)
+		header, err := acquireRetainedRow(resources, row)
+		if err != nil {
+			return err
 		}
-		return err
+		headerReserved += header
+		rows = append(rows, row)
+		return syncSliceSpareCapacity(resources, &spareReserved, cap(rows)-len(rows), unsafe.Sizeof(relationRow{}))
 	})
-	if err == nil && plan.runtime != nil && plan.where != nil {
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	if plan.runtime != nil && plan.where != nil {
 		plan.runtime.record(plan.runtime.whereFilter, inputRows, len(rows), inputRows-len(rows), 0, 0, 0, time.Since(started))
 	}
-	return rows, err
+	return rows, release, nil
 }
 
-func collectGroupedRows(plan *relationalSelectPlan, sourceRows []relationRow) ([]relationalResultRow, error) {
+func collectGroupedRows(plan *relationalSelectPlan, sourceRows []relationRow) ([]relationalResultRow, func(), error) {
 	started := time.Now()
-	groups, err := groupSourceRows(plan, sourceRows)
+	groups, releaseGroups, err := groupSourceRows(plan, sourceRows)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	tracker := &windowMemoryTracker{resources: plan.session.statementResources()}
+	var spareReserved int64
+	release := func() {
+		releaseStatementMemory(tracker.resources, spareReserved)
+		spareReserved = 0
+		tracker.release()
+		releaseGroups()
 	}
 	result := make([]relationalResultRow, 0, len(groups))
+	if err := syncSliceSpareCapacity(tracker.resources, &spareReserved, cap(result), unsafe.Sizeof(relationalResultRow{})); err != nil {
+		release()
+		return nil, nil, err
+	}
 	for _, group := range groups {
-		row, err := plan.projectAggregateGroup(group)
+		row, matched, err := projectMatchedAggregateGroup(plan, group)
 		if err != nil {
-			return nil, err
+			release()
+			return nil, nil, err
 		}
-		matched, err := plan.groupMatchesHaving(group, row)
-		if err != nil {
-			return nil, err
+		if !matched {
+			continue
 		}
-		if matched {
-			result = append(result, row)
+		if err := tracker.reserveProjectedRow(row, len(group) > 0); err != nil {
+			release()
+			return nil, nil, err
+		}
+		result = append(result, row)
+		if err := syncSliceSpareCapacity(tracker.resources, &spareReserved, cap(result)-len(result), unsafe.Sizeof(relationalResultRow{})); err != nil {
+			release()
+			return nil, nil, err
 		}
 	}
-	if plan.runtime != nil {
-		plan.runtime.record(plan.runtime.aggregate, len(sourceRows), len(groups), 0, 0, 0, resultMemory(result), time.Since(started))
-		if plan.aggregation.having != "" {
-			plan.runtime.record(plan.runtime.havingFilter, len(groups), len(result), len(groups)-len(result), 0, 0, 0, time.Since(started))
-		}
-		plan.runtime.record(plan.runtime.project, len(result), len(result), 0, 0, 0, resultMemory(result), time.Since(started))
-	}
-	return result, nil
+	recordGroupedMetrics(plan, len(sourceRows), len(groups), result, time.Since(started))
+	return result, release, nil
 }
 
-func groupSourceRows(plan *relationalSelectPlan, rows []relationRow) ([][]relationRow, error) {
+func projectMatchedAggregateGroup(plan *relationalSelectPlan, group []relationRow) (relationalResultRow, bool, error) {
+	row, err := plan.projectAggregateGroup(group)
+	if err != nil {
+		return relationalResultRow{}, false, err
+	}
+	matched, err := plan.groupMatchesHaving(group, row)
+	if err != nil {
+		return relationalResultRow{}, false, err
+	}
+	return row, matched, nil
+}
+
+func recordGroupedMetrics(plan *relationalSelectPlan, sourceRows, groupCount int, result []relationalResultRow, elapsed time.Duration) {
+	if plan.runtime == nil {
+		return
+	}
+	plan.runtime.record(plan.runtime.aggregate, sourceRows, groupCount, 0, 0, 0, resultMemory(result), elapsed)
+	if plan.aggregation.having != "" {
+		plan.runtime.record(plan.runtime.havingFilter, groupCount, len(result), groupCount-len(result), 0, 0, 0, elapsed)
+	}
+	plan.runtime.record(plan.runtime.project, len(result), len(result), 0, 0, 0, resultMemory(result), elapsed)
+}
+
+func groupSourceRows(plan *relationalSelectPlan, rows []relationRow) ([][]relationRow, func(), error) {
 	if len(plan.aggregation.groups) == 0 {
-		return [][]relationRow{rows}, nil
+		return [][]relationRow{rows}, func() {}, nil
+	}
+	resources := plan.session.statementResources()
+	var reserved, keyBytes int64
+	defer func() { releaseStatementMemory(resources, keyBytes) }()
+	release := func() {
+		releaseStatementMemory(resources, reserved)
+		reserved = 0
 	}
 	byKey := make(map[string]int)
 	groups := make([][]relationRow, 0)
 	for _, row := range rows {
 		key, err := plan.groupKey(row)
 		if err != nil {
-			return nil, err
+			release()
+			return nil, nil, err
 		}
-		index, found := byKey[key]
-		if !found {
-			index, byKey[key] = len(groups), len(groups)
-			groups = append(groups, nil)
+		if err := appendGroupedRow(resources, &reserved, &keyBytes, &groups, byKey, key, row); err != nil {
+			release()
+			return nil, nil, err
 		}
-		groups[index] = append(groups[index], row)
 	}
-	return groups, nil
+	return groups, release, nil
+}
+
+func appendGroupedRow(resources *statementResources, reserved, keyBytes *int64, groups *[][]relationRow, byKey map[string]int, key string, row relationRow) error {
+	index, found := byKey[key]
+	if !found {
+		prevGroupsCap := cap(*groups)
+		index, byKey[key] = len(*groups), len(*groups)
+		*groups = append(*groups, nil)
+		keyDelta := int64(len(key))
+		if err := reserveStatementMemory(resources, keyDelta); err != nil {
+			return err
+		}
+		*keyBytes += keyDelta
+		groupDelta := int64(cap(*groups)-prevGroupsCap) * int64(unsafe.Sizeof([]relationRow{}))
+		if err := reserveStatementMemory(resources, groupDelta); err != nil {
+			return err
+		}
+		*reserved += groupDelta
+	}
+	prevCap := cap((*groups)[index])
+	(*groups)[index] = append((*groups)[index], row)
+	delta := int64(cap((*groups)[index])-prevCap) * int64(unsafe.Sizeof(relationRow{}))
+	if err := reserveStatementMemory(resources, delta); err != nil {
+		return err
+	}
+	*reserved += delta
+	return nil
 }
 
 func (p *relationalSelectPlan) groupKey(row relationRow) (string, error) {
@@ -1987,29 +2096,165 @@ func (p *relationalSelectPlan) projectAggregateOrderValues(group []relationRow, 
 	return nil
 }
 
-func collectWindowRows(plan *relationalSelectPlan, sourceRows []relationRow) ([]relationalResultRow, error) {
+type windowMemoryTracker struct {
+	resources *statementResources
+	acquired  []string
+	reserved  int64
+}
+
+func (t *windowMemoryTracker) release() {
+	if t == nil {
+		return
+	}
+	releaseStatementStrings(t.resources, t.acquired)
+	releaseStatementMemory(t.resources, t.reserved)
+	t.acquired, t.reserved = nil, 0
+}
+
+func (t *windowMemoryTracker) reserveStrings(values []string) error {
+	if t == nil || t.resources == nil || len(values) == 0 {
+		return nil
+	}
+	if _, err := acquireStatementStringsMode(t.resources, values, true); err != nil {
+		return err
+	}
+	prevCap := cap(t.acquired)
+	t.acquired = append(t.acquired, values...)
+	delta := int64(cap(t.acquired)-prevCap) * int64(relationStringHeaderBytes)
+	if err := reserveStatementMemory(t.resources, delta); err != nil {
+		return err
+	}
+	t.reserved += delta
+	return nil
+}
+
+func (t *windowMemoryTracker) reserveValue(value exprValue) error {
+	if t == nil || len(value.s) == 0 {
+		return nil
+	}
+	return t.reserveStrings([]string{value.s})
+}
+
+func (t *windowMemoryTracker) reserveString(value string) error {
+	if t == nil || len(value) == 0 {
+		return nil
+	}
+	return t.reserveStrings([]string{value})
+}
+
+func (t *windowMemoryTracker) reserveBytes(bytes int64) error {
+	if t == nil || t.resources == nil || bytes <= 0 {
+		return nil
+	}
+	if err := reserveStatementMemory(t.resources, bytes); err != nil {
+		return err
+	}
+	t.reserved += bytes
+	return nil
+}
+
+func (t *windowMemoryTracker) reserveTempBytes(bytes int64) (func(), error) {
+	if t == nil || t.resources == nil || bytes <= 0 {
+		return func() {}, nil
+	}
+	if err := reserveStatementMemory(t.resources, bytes); err != nil {
+		return nil, err
+	}
+	return func() { releaseStatementMemory(t.resources, bytes) }, nil
+}
+
+func (t *windowMemoryTracker) reserveProjectedRow(row relationalResultRow, borrowedSource bool) error {
+	if t == nil || t.resources == nil {
+		return nil
+	}
+	header := int64(resultRowHeaderMemory(row))
+	if borrowedSource {
+		header = int64(projectedResultRowHeaderMemory(row))
+	}
+	return t.reserveProjectedRowWithHeader(row, header)
+}
+
+func (t *windowMemoryTracker) reserveProjectedRowWithHeader(row relationalResultRow, header int64) error {
+	if t == nil || t.resources == nil {
+		return nil
+	}
+	if err := t.reserveBytes(header); err != nil {
+		return err
+	}
+	stringsToAcquire := make([]string, 0, len(row.values)+len(row.projections))
+	for _, value := range row.values {
+		if len(value) > 0 {
+			stringsToAcquire = append(stringsToAcquire, value)
+		}
+	}
+	for _, value := range row.projections {
+		if len(value.s) > 0 {
+			stringsToAcquire = append(stringsToAcquire, value.s)
+		}
+	}
+	if err := t.reserveStrings(stringsToAcquire); err != nil {
+		return err
+	}
+	return t.reserveOrders(row.orders)
+}
+
+func (t *windowMemoryTracker) reserveOrders(orders []exprValue) error {
+	if t == nil || t.resources == nil || len(orders) == 0 {
+		return nil
+	}
+	stringsToAcquire := make([]string, 0, len(orders))
+	for _, order := range orders {
+		if len(order.s) > 0 {
+			stringsToAcquire = append(stringsToAcquire, order.s)
+		}
+	}
+	return t.reserveStrings(stringsToAcquire)
+}
+
+func collectWindowRows(plan *relationalSelectPlan, sourceRows []relationRow) ([]relationalResultRow, func(), error) {
 	started := time.Now()
+	tracker := &windowMemoryTracker{resources: plan.session.statementResources()}
+	if err := tracker.reserveBytes(int64(len(sourceRows)) * int64(unsafe.Sizeof(relationalResultRow{}))); err != nil {
+		return nil, nil, err
+	}
 	rows := make([]relationalResultRow, len(sourceRows))
 	for index, source := range sourceRows {
 		row, err := plan.projectWindowBaseRow(source)
 		if err != nil {
-			return nil, err
+			tracker.release()
+			return nil, nil, err
+		}
+		if err := tracker.reserveProjectedRowWithHeader(row, int64(projectedResultRowSlicesMemory(row))); err != nil {
+			tracker.release()
+			return nil, nil, err
 		}
 		rows[index] = row
 	}
-	if err := plan.applyWindows(rows); err != nil {
-		return nil, err
+	if err := plan.applyWindows(rows, tracker); err != nil {
+		tracker.release()
+		return nil, nil, err
 	}
-	for index := range rows {
-		if err := plan.projectOrderValues(rows[index].source, &rows[index]); err != nil {
-			return nil, err
-		}
+	if err := projectWindowOrderRows(plan, rows, tracker); err != nil {
+		tracker.release()
+		return nil, nil, err
 	}
 	if plan.runtime != nil {
 		plan.runtime.record(plan.runtime.window, len(sourceRows), len(rows), 0, 0, 0, resultMemory(rows), time.Since(started))
 		plan.runtime.record(plan.runtime.project, len(rows), len(rows), 0, 0, 0, resultMemory(rows), time.Since(started))
 	}
-	return rows, nil
+	return rows, tracker.release, nil
+}
+
+func projectWindowOrderRows(plan *relationalSelectPlan, rows []relationalResultRow, tracker *windowMemoryTracker) error {
+	for index := range rows {
+		if err := plan.projectOrderValues(rows[index].source, &rows[index]); err != nil {
+			return err
+		}
+		if err := tracker.reserveOrders(rows[index].orders); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (p *relationalSelectPlan) projectWindowBaseRow(source relationRow) (relationalResultRow, error) {
@@ -2036,57 +2281,112 @@ func setRelationalResultValue(row *relationalResultRow, index int, value exprVal
 	row.values[index], row.nulls[index] = value.render(), false
 }
 
-func (p *relationalSelectPlan) applyWindows(rows []relationalResultRow) error {
+func (p *relationalSelectPlan) applyWindows(rows []relationalResultRow, tracker *windowMemoryTracker) error {
 	partitionsByWindow := make(map[string][][]int)
+	cacheTracker := &windowMemoryTracker{resources: p.session.statementResources()}
+	defer cacheTracker.release()
 	for projectionIndex, projection := range p.projection {
 		if projection.window == nil {
 			continue
 		}
-		values, err := p.projectionWindowValues(rows, projection, partitionsByWindow)
+		values, releaseValues, err := p.projectionWindowValues(rows, projection, partitionsByWindow, cacheTracker, tracker)
 		if err != nil {
 			return err
 		}
-		for index, value := range values {
-			setRelationalResultValue(&rows[index], projectionIndex, value)
+		err = writeWindowProjectionValues(rows, projectionIndex, values, tracker)
+		releaseValues()
+		if err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func (p *relationalSelectPlan) projectionWindowValues(rows []relationalResultRow, projection relationalProjection, cache map[string][][]int) ([]exprValue, error) {
+func writeWindowProjectionValues(rows []relationalResultRow, projectionIndex int, values []exprValue, tracker *windowMemoryTracker) error {
+	for index, value := range values {
+		setRelationalResultValue(&rows[index], projectionIndex, value)
+		if err := tracker.reserveString(rows[index].values[projectionIndex]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func trackerResources(tracker *windowMemoryTracker) *statementResources {
+	if tracker == nil {
+		return nil
+	}
+	return tracker.resources
+}
+
+func (p *relationalSelectPlan) projectionWindowValues(rows []relationalResultRow, projection relationalProjection, cache map[string][][]int, cacheTracker, tracker *windowMemoryTracker) ([]exprValue, func(), error) {
+	if len(projection.windowParts) == 0 {
+		return p.windowFunctionValuesTracked(rows, *projection.window, cache, cacheTracker, tracker)
+	}
+	partTracker := &windowMemoryTracker{resources: trackerResources(tracker)}
+	defer partTracker.release()
 	valuesByPlaceholder := make(map[string][]exprValue)
+	releases := make([]func(), 0, len(projection.windowParts))
+	releaseParts := func() {
+		for _, release := range releases {
+			release()
+		}
+	}
 	for _, part := range projection.windowParts {
-		values, err := p.windowFunctionValues(rows, part.function, cache)
+		values, release, err := p.windowFunctionValuesTracked(rows, part.function, cache, cacheTracker, partTracker)
 		if err != nil {
-			return nil, err
+			releaseParts()
+			return nil, nil, err
 		}
 		valuesByPlaceholder[part.placeholder] = values
+		releases = append(releases, release)
 	}
-	if len(projection.windowParts) == 0 {
-		return p.windowFunctionValues(rows, *projection.window, cache)
+	result, releaseComposed, err := p.composedWindowValues(rows, projection, valuesByPlaceholder, tracker)
+	releaseParts()
+	if err != nil {
+		return nil, nil, err
 	}
-	return p.composedWindowValues(rows, projection, valuesByPlaceholder)
+	return result, releaseComposed, nil
 }
 
 func (p *relationalSelectPlan) windowFunctionValues(rows []relationalResultRow, function relationalWindowFunction, cache map[string][][]int) ([]exprValue, error) {
-	values := make([]exprValue, len(rows))
-	partitions, err := p.windowFunctionPartitions(rows, function, cache)
+	values, release, err := p.windowFunctionValuesTracked(rows, function, cache, nil, nil)
+	if release != nil {
+		release()
+	}
+	return values, err
+}
+
+func (p *relationalSelectPlan) windowFunctionValuesTracked(rows []relationalResultRow, function relationalWindowFunction, cache map[string][][]int, cacheTracker, tracker *windowMemoryTracker) ([]exprValue, func(), error) {
+	releaseValues, err := tracker.reserveTempBytes(int64(len(rows)) * int64(exprValueBytes))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	values := make([]exprValue, len(rows))
+	partitions, err := p.windowFunctionPartitions(rows, function, cache, cacheTracker)
+	if err != nil {
+		releaseValues()
+		return nil, nil, err
 	}
 	for _, partition := range partitions {
-		partitionValues, err := p.windowPartitionValues(rows, partition, function)
+		partitionValues, releasePartition, err := p.windowPartitionValuesTracked(rows, partition, function, tracker)
 		if err != nil {
-			return nil, err
+			releaseValues()
+			return nil, nil, err
 		}
 		for position, rowIndex := range partition {
 			values[rowIndex] = partitionValues[position]
 		}
+		releasePartition()
 	}
-	return values, nil
+	return values, releaseValues, nil
 }
 
-func (p *relationalSelectPlan) composedWindowValues(rows []relationalResultRow, projection relationalProjection, values map[string][]exprValue) ([]exprValue, error) {
+func (p *relationalSelectPlan) composedWindowValues(rows []relationalResultRow, projection relationalProjection, values map[string][]exprValue, tracker *windowMemoryTracker) ([]exprValue, func(), error) {
+	releaseResult, err := tracker.reserveTempBytes(int64(len(rows)) * int64(exprValueBytes))
+	if err != nil {
+		return nil, nil, err
+	}
 	result := make([]exprValue, len(rows))
 	for index, row := range rows {
 		windowValues := make(map[string]exprValue, len(values))
@@ -2095,19 +2395,24 @@ func (p *relationalSelectPlan) composedWindowValues(rows []relationalResultRow, 
 		}
 		value, err := p.evaluateComposedWindowExpression(row.source, projection, windowValues)
 		if err != nil {
-			return nil, err
+			releaseResult()
+			return nil, nil, err
+		}
+		if err := tracker.reserveValue(value); err != nil {
+			releaseResult()
+			return nil, nil, err
 		}
 		result[index] = value
 	}
-	return result, nil
+	return result, releaseResult, nil
 }
 
-func (p *relationalSelectPlan) windowFunctionPartitions(rows []relationalResultRow, function relationalWindowFunction, cached map[string][][]int) ([][]int, error) {
+func (p *relationalSelectPlan) windowFunctionPartitions(rows []relationalResultRow, function relationalWindowFunction, cached map[string][][]int, cacheTracker *windowMemoryTracker) ([][]int, error) {
 	key := relationalWindowSpecKey(function.spec)
 	if partitions, found := cached[key]; found {
 		return partitions, nil
 	}
-	partitions, err := p.windowPartitions(rows, function.spec)
+	partitions, err := p.windowPartitions(rows, function.spec, cacheTracker)
 	if err != nil {
 		return nil, err
 	}
@@ -2142,22 +2447,45 @@ func relationalWindowSpecKey(spec relationalWindowSpec) string {
 	return strings.Join(spec.partition, "\x00") + "\x01" + explanationWindowFrame(spec.frame) + "\x01" + strings.Join(orders, "\x01")
 }
 
-func (p *relationalSelectPlan) windowPartitions(rows []relationalResultRow, spec relationalWindowSpec) ([][]int, error) {
+func (p *relationalSelectPlan) windowPartitions(rows []relationalResultRow, spec relationalWindowSpec, cacheTracker *windowMemoryTracker) ([][]int, error) {
+	var resources *statementResources
+	if cacheTracker != nil {
+		resources = cacheTracker.resources
+	}
 	byKey := make(map[string]int)
+	var keyBytes int64
+	defer func() { releaseStatementMemory(resources, keyBytes) }()
 	partitions := make([][]int, 0)
 	for index, row := range rows {
 		key, err := p.windowPartitionKey(row, spec)
 		if err != nil {
 			return nil, err
 		}
-		partition, found := byKey[key]
-		if !found {
-			partition, byKey[key] = len(partitions), len(partitions)
-			partitions = append(partitions, nil)
+		if err := appendWindowPartitionRow(resources, cacheTracker, &keyBytes, byKey, &partitions, key, index); err != nil {
+			return nil, err
 		}
-		partitions[partition] = append(partitions[partition], index)
 	}
 	return partitions, nil
+}
+
+func appendWindowPartitionRow(resources *statementResources, cacheTracker *windowMemoryTracker, keyBytes *int64, byKey map[string]int, partitions *[][]int, key string, rowIndex int) error {
+	partition, found := byKey[key]
+	if !found {
+		prevOuterCap := cap(*partitions)
+		partition, byKey[key] = len(*partitions), len(*partitions)
+		*partitions = append(*partitions, nil)
+		keyDelta := int64(len(key))
+		if err := reserveStatementMemory(resources, keyDelta); err != nil {
+			return err
+		}
+		*keyBytes += keyDelta
+		if err := cacheTracker.reserveBytes(int64(cap(*partitions)-prevOuterCap) * int64(unsafe.Sizeof([]int{}))); err != nil {
+			return err
+		}
+	}
+	prevCap := cap((*partitions)[partition])
+	(*partitions)[partition] = append((*partitions)[partition], rowIndex)
+	return cacheTracker.reserveBytes(int64(cap((*partitions)[partition])-prevCap) * int64(unsafe.Sizeof(0)))
 }
 
 func (p *relationalSelectPlan) windowPartitionKey(row relationalResultRow, spec relationalWindowSpec) (string, error) {
@@ -2244,12 +2572,21 @@ func (p *relationalSelectPlan) evaluateComposedWindowExpression(row relationRow,
 }
 
 func (p *relationalSelectPlan) sortWindowPartition(rows []relationalResultRow, partition []int, spec relationalWindowSpec) error {
+	sortTracker := &windowMemoryTracker{resources: p.session.statementResources()}
+	defer sortTracker.release()
 	orderValues := make(map[int][]exprValue, len(partition))
+	orderSliceBytes := int64(len(spec.order)) * int64(exprValueBytes)
 	for _, rowIndex := range partition {
+		if err := sortTracker.reserveBytes(orderSliceBytes); err != nil {
+			return err
+		}
 		values := make([]exprValue, len(spec.order))
 		for index, order := range spec.order {
 			value, err := p.windowExpressionValue(rows[rowIndex], order.expression)
 			if err != nil {
+				return err
+			}
+			if err := sortTracker.reserveValue(value); err != nil {
 				return err
 			}
 			values[index] = value

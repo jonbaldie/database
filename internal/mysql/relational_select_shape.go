@@ -1,10 +1,12 @@
 package mysql
 
 import (
+	"hash/fnv"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unsafe"
 )
 
 func parseRelationalProjection(text string, columns []relationColumn, context *composedQueryContext, outer *outerRelationScope) ([]relationalProjection, bool, error) {
@@ -620,11 +622,15 @@ func nonNegativeLimitValue(text string) (int, error) {
 
 func maxIntValue() int { return int(^uint(0) >> 1) }
 
-func (p *relationalSelectPlan) shapeRows(rows []relationalResultRow) []relationalResultRow {
+func (p *relationalSelectPlan) shapeRows(rows []relationalResultRow) ([]relationalResultRow, error) {
 	if p.distinct {
 		started := time.Now()
 		input := len(rows)
-		rows = distinctRelationalRows(rows, true, p.projection, p.source.columns)
+		var err error
+		rows, err = distinctRelationalRows(rows, true, p.projection, p.source.columns, p.session.statementResources())
+		if err != nil {
+			return nil, err
+		}
 		if p.runtime != nil {
 			p.runtime.record(p.runtime.distinct, input, len(rows), input-len(rows), 0, 0, resultMemory(rows), time.Since(started))
 		}
@@ -645,7 +651,7 @@ func (p *relationalSelectPlan) shapeRows(rows []relationalResultRow) []relationa
 			p.runtime.record(p.runtime.limit, input, len(rows), input-len(rows), 0, 0, 0, time.Since(started))
 		}
 	}
-	return rows
+	return rows, nil
 }
 
 func firstOperatorID(ids []int) int {
@@ -686,21 +692,84 @@ func orderedBefore(comparison int, direction string) bool {
 	return comparison < 0
 }
 
-func distinctRelationalRows(rows []relationalResultRow, distinct bool, projections []relationalProjection, columns []relationColumn) []relationalResultRow {
+func distinctRelationalRows(rows []relationalResultRow, distinct bool, projections []relationalProjection, columns []relationColumn, resources *statementResources) ([]relationalResultRow, error) {
 	if !distinct {
-		return rows
+		return rows, nil
 	}
-	seen := make(map[string]struct{}, len(rows))
-	unique := rows[:0]
-	for _, row := range rows {
-		key := distinctRowKey(row, projections, columns)
-		if _, exists := seen[key]; exists {
+	buckets := make(map[uint64][]int)
+	var reserved int64
+	defer func() { releaseStatementMemory(resources, reserved) }()
+	write := 0
+	for read := range rows {
+		hash := distinctRowHash(rows[read], projections, columns)
+		if bucketContainsDistinctRow(rows, buckets[hash], rows[read], projections, columns) {
 			continue
 		}
-		seen[key] = struct{}{}
-		unique = append(unique, row)
+		if err := appendDistinctBucket(resources, &reserved, buckets, hash, write); err != nil {
+			return nil, err
+		}
+		rows[write], rows[read] = rows[read], rows[write]
+		write++
 	}
-	return unique
+	return rows[:write], nil
+}
+
+func appendDistinctBucket(resources *statementResources, reserved *int64, buckets map[uint64][]int, hash uint64, rowIndex int) error {
+	bucket, found := buckets[hash]
+	prevCap := cap(bucket)
+	bucket = append(bucket, rowIndex)
+	delta := bucketSliceDeltaBytes(found, prevCap, cap(bucket), unsafe.Sizeof(uint64(0)), unsafe.Sizeof([]int{}), unsafe.Sizeof(0))
+	if err := reserveStatementMemory(resources, delta); err != nil {
+		return err
+	}
+	*reserved += delta
+	buckets[hash] = bucket
+	return nil
+}
+
+func bucketContainsDistinctRow(rows []relationalResultRow, bucket []int, candidate relationalResultRow, projections []relationalProjection, columns []relationColumn) bool {
+	for _, existing := range bucket {
+		if distinctRowsEqual(rows[existing], candidate, projections, columns) {
+			return true
+		}
+	}
+	return false
+}
+
+func distinctRowHash(row relationalResultRow, projections []relationalProjection, columns []relationColumn) uint64 {
+	hasher := fnv.New64a()
+	var lengthBuf [20]byte
+	for index, value := range row.values {
+		if row.nulls[index] {
+			_, _ = hasher.Write([]byte{'N', ';'})
+			continue
+		}
+		key := distinctValueKey(row, index, value, projections, columns)
+		_, _ = hasher.Write([]byte{'V'})
+		_, _ = hasher.Write(strconv.AppendInt(lengthBuf[:0], int64(len(key)), 10))
+		_, _ = hasher.Write([]byte{':'})
+		_, _ = hasher.Write([]byte(key))
+		_, _ = hasher.Write([]byte{';'})
+	}
+	return hasher.Sum64()
+}
+
+func distinctRowsEqual(left, right relationalResultRow, projections []relationalProjection, columns []relationColumn) bool {
+	if len(left.values) != len(right.values) {
+		return false
+	}
+	for index, leftValue := range left.values {
+		if left.nulls[index] != right.nulls[index] {
+			return false
+		}
+		if left.nulls[index] {
+			continue
+		}
+		if distinctValueKey(left, index, leftValue, projections, columns) != distinctValueKey(right, index, right.values[index], projections, columns) {
+			return false
+		}
+	}
+	return true
 }
 
 func limitRelationalRows(rows []relationalResultRow, limit relationalLimit) []relationalResultRow {
@@ -758,23 +827,6 @@ func orderValues(left, right relationalResultRow, orderIndex int, order relation
 	leftValue, _ := relationColumnValue(columns, order.column, left.source)
 	rightValue, _ := relationColumnValue(columns, order.column, right.source)
 	return leftValue, rightValue
-}
-
-func distinctRowKey(row relationalResultRow, projections []relationalProjection, columns []relationColumn) string {
-	var builder strings.Builder
-	for index, value := range row.values {
-		if row.nulls[index] {
-			builder.WriteString("N;")
-			continue
-		}
-		key := distinctValueKey(row, index, value, projections, columns)
-		builder.WriteString("V")
-		builder.WriteString(strconv.Itoa(len(key)))
-		builder.WriteByte(':')
-		builder.WriteString(key)
-		builder.WriteByte(';')
-	}
-	return builder.String()
 }
 
 func distinctValueKey(row relationalResultRow, index int, value string, projections []relationalProjection, columns []relationColumn) string {

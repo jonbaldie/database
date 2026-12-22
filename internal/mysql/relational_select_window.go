@@ -1,5 +1,7 @@
 package mysql
 
+import "unsafe"
+
 type windowFrameRange struct {
 	start int
 	end   int
@@ -10,6 +12,27 @@ func (frame windowFrameRange) empty() bool {
 }
 
 func (p *relationalSelectPlan) windowPartitionValues(rows []relationalResultRow, partition []int, function relationalWindowFunction) ([]exprValue, error) {
+	values, release, err := p.windowPartitionValuesTracked(rows, partition, function, nil)
+	if release != nil {
+		release()
+	}
+	return values, err
+}
+
+func (p *relationalSelectPlan) windowPartitionValuesTracked(rows []relationalResultRow, partition []int, function relationalWindowFunction, tracker *windowMemoryTracker) ([]exprValue, func(), error) {
+	releaseValues, err := tracker.reserveTempBytes(int64(len(partition)) * int64(exprValueBytes))
+	if err != nil {
+		return nil, nil, err
+	}
+	values, err := p.computeWindowPartitionValues(rows, partition, function, tracker)
+	if err != nil {
+		releaseValues()
+		return nil, nil, err
+	}
+	return values, releaseValues, nil
+}
+
+func (p *relationalSelectPlan) computeWindowPartitionValues(rows []relationalResultRow, partition []int, function relationalWindowFunction, tracker *windowMemoryTracker) ([]exprValue, error) {
 	switch function.name {
 	case "ROW_NUMBER":
 		values := make([]exprValue, len(partition))
@@ -20,11 +43,11 @@ func (p *relationalSelectPlan) windowPartitionValues(rows []relationalResultRow,
 	case "RANK", "DENSE_RANK":
 		return p.windowRankPartitionValues(rows, partition, function)
 	case "LAG", "LEAD":
-		return p.windowOffsetPartitionValues(rows, partition, function)
+		return p.windowOffsetPartitionValues(rows, partition, function, tracker)
 	case "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE":
-		return p.windowPositionalPartitionValues(rows, partition, function)
+		return p.windowPositionalPartitionValues(rows, partition, function, tracker)
 	default:
-		return p.windowAggregatePartitionValues(rows, partition, function)
+		return p.windowAggregatePartitionValues(rows, partition, function, tracker)
 	}
 }
 
@@ -54,11 +77,14 @@ func (p *relationalSelectPlan) windowRankPartitionValues(rows []relationalResult
 	return values, nil
 }
 
-func (p *relationalSelectPlan) windowOffsetPartitionValues(rows []relationalResultRow, partition []int, function relationalWindowFunction) ([]exprValue, error) {
+func (p *relationalSelectPlan) windowOffsetPartitionValues(rows []relationalResultRow, partition []int, function relationalWindowFunction, tracker *windowMemoryTracker) ([]exprValue, error) {
 	values := make([]exprValue, len(partition))
 	for position := range partition {
 		value, err := p.windowOffsetValue(rows, partition, position, function)
 		if err != nil {
+			return nil, err
+		}
+		if err := tracker.reserveValue(value); err != nil {
 			return nil, err
 		}
 		values[position] = value
@@ -66,19 +92,23 @@ func (p *relationalSelectPlan) windowOffsetPartitionValues(rows []relationalResu
 	return values, nil
 }
 
-func (p *relationalSelectPlan) windowPositionalPartitionValues(rows []relationalResultRow, partition []int, function relationalWindowFunction) ([]exprValue, error) {
+func (p *relationalSelectPlan) windowPositionalPartitionValues(rows []relationalResultRow, partition []int, function relationalWindowFunction, tracker *windowMemoryTracker) ([]exprValue, error) {
 	arguments := splitCSV(function.argument)
 	if len(arguments) == 0 || len(arguments) > 2 || (function.name != "NTH_VALUE" && len(arguments) != 1) {
 		return nil, sqlFailure{1064, "42000", "invalid window arguments"}
 	}
-	frames, err := p.windowFrameRanges(rows, partition, function.spec)
+	frames, releaseFrames, err := p.windowFrameRanges(rows, partition, function.spec, tracker)
 	if err != nil {
 		return nil, err
 	}
+	defer releaseFrames()
 	values := make([]exprValue, len(partition))
 	for position, frame := range frames {
 		value, err := p.windowPositionalFrameValue(rows, partition, frame, function.name, arguments)
 		if err != nil {
+			return nil, err
+		}
+		if err := tracker.reserveValue(value); err != nil {
 			return nil, err
 		}
 		values[position] = value
@@ -97,7 +127,20 @@ func (p *relationalSelectPlan) windowPositionalFrameValue(rows []relationalResul
 	return p.windowExpressionValue(rows[partition[frame.start+target]], arguments[0])
 }
 
-func (p *relationalSelectPlan) windowFrameRanges(rows []relationalResultRow, partition []int, spec relationalWindowSpec) ([]windowFrameRange, error) {
+func (p *relationalSelectPlan) windowFrameRanges(rows []relationalResultRow, partition []int, spec relationalWindowSpec, tracker *windowMemoryTracker) ([]windowFrameRange, func(), error) {
+	releaseRanges, err := tracker.reserveTempBytes(int64(len(partition)) * int64(unsafe.Sizeof(windowFrameRange{})))
+	if err != nil {
+		return nil, nil, err
+	}
+	ranges, err := p.computeWindowFrameRanges(rows, partition, spec, tracker)
+	if err != nil {
+		releaseRanges()
+		return nil, nil, err
+	}
+	return ranges, releaseRanges, nil
+}
+
+func (p *relationalSelectPlan) computeWindowFrameRanges(rows []relationalResultRow, partition []int, spec relationalWindowSpec, tracker *windowMemoryTracker) ([]windowFrameRange, error) {
 	frame := effectiveWindowFrame(spec)
 	if frame.mode != "range" {
 		return rowWindowFrameRanges(len(partition), frame), nil
@@ -109,9 +152,9 @@ func (p *relationalSelectPlan) windowFrameRanges(rows []relationalResultRow, par
 		if len(spec.order) != 1 {
 			return nil, sqlFailure{3587, "HY000", "RANGE frame with value offset requires one ORDER BY expression"}
 		}
-		return p.numericRangeFrameRanges(rows, partition, spec.order[0], frame)
+		return p.numericRangeFrameRanges(rows, partition, spec.order[0], frame, tracker)
 	}
-	return p.peerWindowFrameRanges(rows, partition, spec, frame)
+	return p.peerWindowFrameRanges(rows, partition, spec, frame, tracker)
 }
 
 func effectiveWindowFrame(spec relationalWindowSpec) relationalWindowFrame {
@@ -143,7 +186,12 @@ func repeatedWindowFrameRange(length int, frame windowFrameRange) []windowFrameR
 	return ranges
 }
 
-func (p *relationalSelectPlan) peerWindowFrameRanges(rows []relationalResultRow, partition []int, spec relationalWindowSpec, frame relationalWindowFrame) ([]windowFrameRange, error) {
+func (p *relationalSelectPlan) peerWindowFrameRanges(rows []relationalResultRow, partition []int, spec relationalWindowSpec, frame relationalWindowFrame, tracker *windowMemoryTracker) ([]windowFrameRange, error) {
+	releasePeers, err := tracker.reserveTempBytes(2 * int64(len(partition)) * int64(unsafe.Sizeof(0)))
+	if err != nil {
+		return nil, err
+	}
+	defer releasePeers()
 	peerStarts, peerEnds, err := p.windowPeerBounds(rows, partition, spec)
 	if err != nil {
 		return nil, err
@@ -185,12 +233,21 @@ func (p *relationalSelectPlan) windowPeerBounds(rows []relationalResultRow, part
 	return starts, ends, nil
 }
 
-func (p *relationalSelectPlan) numericRangeFrameRanges(rows []relationalResultRow, partition []int, order relationalWindowOrder, frame relationalWindowFrame) ([]windowFrameRange, error) {
+func (p *relationalSelectPlan) numericRangeFrameRanges(rows []relationalResultRow, partition []int, order relationalWindowOrder, frame relationalWindowFrame, tracker *windowMemoryTracker) ([]windowFrameRange, error) {
+	rangeTracker := &windowMemoryTracker{resources: trackerResources(tracker)}
+	defer rangeTracker.release()
+	tempBytes := int64(len(partition))*int64(exprValueBytes) + 2*int64(len(partition))*int64(unsafe.Sizeof(0))
+	if err := rangeTracker.reserveBytes(tempBytes); err != nil {
+		return nil, err
+	}
 	orderValues := make([]exprValue, len(partition))
 	for position, rowIndex := range partition {
 		value, err := p.windowExpressionValue(rows[rowIndex], order.expression)
 		if err != nil {
 			return nil, sqlFailure{3587, "HY000", "RANGE frame with value offset requires numeric ORDER BY values"}
+		}
+		if err := rangeTracker.reserveValue(value); err != nil {
+			return nil, err
 		}
 		orderValues[position] = value
 	}
@@ -364,15 +421,23 @@ func (kind rollingAggregateKind) keepsExtreme(comparison int) bool {
 	return kind == rollingMinimum && comparison < 0 || kind == rollingMaximum && comparison > 0
 }
 
-func (p *relationalSelectPlan) windowAggregatePartitionValues(rows []relationalResultRow, partition []int, function relationalWindowFunction) ([]exprValue, error) {
-	frames, err := p.windowFrameRanges(rows, partition, function.spec)
+func (p *relationalSelectPlan) windowAggregatePartitionValues(rows []relationalResultRow, partition []int, function relationalWindowFunction, tracker *windowMemoryTracker) ([]exprValue, error) {
+	frames, releaseFrames, err := p.windowFrameRanges(rows, partition, function.spec, tracker)
 	if err != nil {
 		return nil, err
 	}
-	inputs, err := p.windowAggregateInputs(rows, partition, function.relationalAggregate)
+	defer releaseFrames()
+	var resources *statementResources
+	if tracker != nil {
+		resources = tracker.resources
+	}
+	inputTracker := &windowMemoryTracker{resources: resources}
+	defer inputTracker.release()
+	inputs, releaseInputs, err := p.windowAggregateInputs(rows, partition, function.relationalAggregate, inputTracker)
 	if err != nil {
 		return nil, err
 	}
+	defer releaseInputs()
 	state := rollingWindowAggregate{aggregate: function.relationalAggregate, kind: rollingAggregateKindFor(function.name), inputs: inputs}
 	if function.distinct {
 		state.frequencies = make(map[string]int)
@@ -383,6 +448,9 @@ func (p *relationalSelectPlan) windowAggregatePartitionValues(rows []relationalR
 		err = state.advance(frame, &activeStart, &activeEnd)
 		if err == nil {
 			values[position], err = state.result()
+		}
+		if err == nil {
+			err = tracker.reserveValue(values[position])
 		}
 		if err != nil {
 			return nil, err
@@ -441,7 +509,11 @@ func (state *rollingWindowAggregate) advanceActive(frame windowFrameRange, activ
 	return nil
 }
 
-func (p *relationalSelectPlan) windowAggregateInputs(rows []relationalResultRow, partition []int, aggregate relationalAggregate) ([]windowAggregateInput, error) {
+func (p *relationalSelectPlan) windowAggregateInputs(rows []relationalResultRow, partition []int, aggregate relationalAggregate, tracker *windowMemoryTracker) ([]windowAggregateInput, func(), error) {
+	releaseInputs, err := tracker.reserveTempBytes(int64(len(partition)) * int64(unsafe.Sizeof(windowAggregateInput{})))
+	if err != nil {
+		return nil, nil, err
+	}
 	inputs := make([]windowAggregateInput, len(partition))
 	for position, rowIndex := range partition {
 		if aggregate.argument == "*" {
@@ -450,17 +522,22 @@ func (p *relationalSelectPlan) windowAggregateInputs(rows []relationalResultRow,
 		}
 		value, err := p.windowExpressionValue(rows[rowIndex], aggregate.argument)
 		if err != nil {
-			return nil, err
+			releaseInputs()
+			return nil, nil, err
 		}
 		if value.isNull() {
 			continue
+		}
+		if err := tracker.reserveValue(value); err != nil {
+			releaseInputs()
+			return nil, nil, err
 		}
 		inputs[position] = windowAggregateInput{value: value, present: true}
 		if aggregate.distinct {
 			inputs[position].key = relationalValueKey(aggregate.argument, value, p.source.columns)
 		}
 	}
-	return inputs, nil
+	return inputs, releaseInputs, nil
 }
 
 func (state *rollingWindowAggregate) add(position int) error {

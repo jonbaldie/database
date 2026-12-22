@@ -2,11 +2,13 @@ package mysql
 
 import (
 	"errors"
+	"hash/fnv"
 	"math/big"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/jonbaldie/database/internal/catalog"
 	"github.com/jonbaldie/database/internal/queryexplanation"
@@ -24,6 +26,48 @@ type composedQueryContext struct {
 	planning      bool
 	rendering     bool
 	strictScope   bool
+	scope         *composedQueryScope
+}
+
+type composedQueryScope struct {
+	closers []func()
+}
+
+func (s *composedQueryScope) add(fn func()) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.closers = append(s.closers, fn)
+}
+
+func (s *composedQueryScope) close() {
+	if s == nil {
+		return
+	}
+	closers := s.closers
+	s.closers = nil
+	for index := len(closers) - 1; index >= 0; index-- {
+		closers[index]()
+	}
+}
+
+func addComposedCloser(context *composedQueryContext, fn func()) {
+	if context != nil && context.scope != nil {
+		context.scope.add(fn)
+	}
+}
+
+func attachResultRelease(result *queryResult, fn func()) {
+	if result == nil || fn == nil {
+		return
+	}
+	previous := result.release
+	result.release = func() {
+		if previous != nil {
+			previous()
+		}
+		fn()
+	}
 }
 
 type predicateRuntimeKeys struct {
@@ -159,10 +203,24 @@ func (context *composedQueryContext) nextInputRuntimePrefix() string {
 
 func executeComposedSelect(context *composedQueryContext, query string, outer *outerRelationScope) (*queryResult, error) {
 	query = stripWholeQueryParentheses(strings.TrimSpace(strings.TrimSuffix(query, ";")))
-	local, body, err := parseAndMaterializeCTEs(context, query, outer)
+	scope := &composedQueryScope{}
+	scoped := *context
+	scoped.scope = scope
+	local, body, err := parseAndMaterializeCTEs(&scoped, query, outer)
 	if err != nil {
+		scope.close()
 		return nil, err
 	}
+	result, err := executeComposedBody(local, body, outer)
+	if err != nil || result == nil {
+		scope.close()
+		return result, err
+	}
+	attachResultRelease(result, scope.close)
+	return result, nil
+}
+
+func executeComposedBody(local *composedQueryContext, body string, outer *outerRelationScope) (*queryResult, error) {
 	if parsed, ok, err := parseSetQuery(local, body); err != nil {
 		return nil, err
 	} else if ok {
@@ -180,6 +238,7 @@ func describeComposedSelect(context *composedQueryContext, query string, outer *
 	planning := *context
 	planning.planning = true
 	planning.rendering = false
+	planning.scope = nil
 	planning.ctes = cloneComposedRelations(context.ctes)
 	query = stripWholeQueryParentheses(strings.TrimSpace(strings.TrimSuffix(query, ";")))
 	local, body, err := parseAndMaterializeCTEs(&planning, query, outer)
@@ -599,10 +658,11 @@ func executeScalarSubquery(context *composedQueryContext, query string, outer *o
 	if err != nil {
 		return exprValue{}, columnMetadata{}, err
 	}
-	result, err = materializeQueryResult(result)
+	result, err = materializeQueryResultContext(context, result)
 	if err != nil {
 		return exprValue{}, columnMetadata{}, err
 	}
+	defer result.close()
 	unrenderTimestampResult(result, contextTimeZoneOffset(context))
 	value, definition, err := scalarSubqueryValue(result)
 	if err != nil {
@@ -790,7 +850,11 @@ var errExistsRow = errors.New("EXISTS found a row")
 
 func executeExistsSubquery(context *composedQueryContext, query string, outer *outerRelationScope) (bool, error) {
 	started := time.Now()
-	local, body, err := parseAndMaterializeCTEs(context, strings.TrimSpace(query), outer)
+	scope := &composedQueryScope{}
+	defer scope.close()
+	scoped := *context
+	scoped.scope = scope
+	local, body, err := parseAndMaterializeCTEs(&scoped, strings.TrimSpace(query), outer)
 	if err != nil {
 		return false, err
 	}
@@ -912,12 +976,25 @@ func compileInSubquery(text string, columns []relationColumn, session *session, 
 	}
 	plan.dependent = composedQueryIsCorrelated(context, query, scope)
 	if !context.planning && !plan.dependent {
-		plan.cached, err = plan.executeScope(nil)
-		if err != nil {
+		if err := plan.cacheResult(context); err != nil {
 			return nil, true, err
 		}
 	}
 	return plan.evaluate, true, nil
+}
+
+func (plan *inSubqueryPredicate) cacheResult(context *composedQueryContext) error {
+	result, err := plan.executeScope(nil)
+	if err != nil {
+		return err
+	}
+	result, err = boundedMaterializedQueryResult(context, result)
+	if err != nil {
+		return err
+	}
+	addComposedCloser(context, result.close)
+	plan.cached = result
+	return nil
 }
 
 type inSubqueryPredicate struct {
@@ -949,6 +1026,9 @@ func (plan inSubqueryPredicate) evaluate(row relationRow) (exprValue, error) {
 	if err != nil {
 		return exprValue{}, err
 	}
+	if plan.cached == nil {
+		defer result.close()
+	}
 	return evaluateInMembership(left, result, plan.negate, plan.operand)
 }
 
@@ -971,12 +1051,13 @@ func (plan inSubqueryPredicate) executeScope(scope *outerRelationScope) (*queryR
 	if err != nil {
 		return nil, err
 	}
-	result, err = materializeQueryResult(result)
+	result, err = materializeQueryResultContext(plan.context, result)
 	if err != nil {
 		return nil, err
 	}
 	unrenderTimestampResult(result, contextTimeZoneOffset(plan.context))
 	if len(result.columns) != 1 {
+		result.close()
 		return nil, sqlFailure{1241, "21000", "operand should contain 1 column"}
 	}
 	recordScalarSubquery(plan.context, scalarSubqueryRuntimeKey(plan.query, plan.dependent, []string{plan.runtimeKey}), plan.dependent, result, time.Since(started))
@@ -1116,7 +1197,7 @@ func parseAndMaterializeCTEs(context *composedQueryContext, query string, _ *out
 	if strings.HasPrefix(strings.ToLower(query), "with recursive ") {
 		return nil, "", sqlFailure{1235, "42000", "recursive CTEs are not supported in v0.1"}
 	}
-	local := &composedQueryContext{executor: context.executor, ctes: cloneComposedRelations(context.ctes), runtimeKeys: context.runtimeKeys, runtimePrefix: context.runtimePrefix, runtimeNext: context.runtimeNext, depth: context.depth, planning: context.planning, rendering: context.rendering, strictScope: context.strictScope}
+	local := &composedQueryContext{executor: context.executor, ctes: cloneComposedRelations(context.ctes), runtimeKeys: context.runtimeKeys, runtimePrefix: context.runtimePrefix, runtimeNext: context.runtimeNext, depth: context.depth, planning: context.planning, rendering: context.rendering, strictScope: context.strictScope, scope: context.scope}
 	localNames := make(map[string]bool)
 	rest := strings.TrimSpace(query[len("WITH "):])
 	for {
@@ -1132,6 +1213,17 @@ func parseAndMaterializeCTEs(context *composedQueryContext, query string, _ *out
 	}
 }
 
+func registerLocalCTECloser(context *composedQueryContext, state *composedRelationState) {
+	if context == nil || context.planning || state == nil {
+		return
+	}
+	addComposedCloser(context, func() {
+		if state.result != nil {
+			state.result.close()
+		}
+	})
+}
+
 func parseOneCTE(context *composedQueryContext, localNames map[string]bool, text string) (string, error) {
 	name, rest, err := parseCTEName(localNames, text)
 	if err != nil {
@@ -1142,7 +1234,9 @@ func parseOneCTE(context *composedQueryContext, localNames map[string]bool, text
 		return "", err
 	}
 	key := catalog.Key(name)
-	context.ctes[key] = composedRelation{name: name, query: query, reason: "cte", ctes: cloneComposedRelations(context.ctes), state: &composedRelationState{}, materializeKey: composedMaterializeKey(context, name, query, 0)}
+	state := &composedRelationState{}
+	context.ctes[key] = composedRelation{name: name, query: query, reason: "cte", ctes: cloneComposedRelations(context.ctes), state: state, materializeKey: composedMaterializeKey(context, name, query, 0)}
+	registerLocalCTECloser(context, state)
 	localNames[key] = true
 	return remainder, nil
 }
@@ -1211,11 +1305,15 @@ func materializeCTE(context *composedQueryContext, key string, relation composed
 	relation.runtimePrefix = runtimePrefix
 	relation.materializeKey = composedMaterializeKey(child, relation.name, relation.query, 0)
 	recordMaterializedResult(context, relation.materializeKey, result, time.Since(started))
-	if relation.state != nil {
-		relation.state.result = result
-	}
+	cacheCTEResult(context, relation.state, result)
 	context.ctes[key] = relation
 	return relation, nil
+}
+
+func cacheCTEResult(context *composedQueryContext, state *composedRelationState, result *queryResult) {
+	if context != nil && !context.planning && state != nil {
+		state.result = result
+	}
 }
 
 func composedMaterializeKey(context *composedQueryContext, name, query string, reference int) string {
@@ -1242,27 +1340,70 @@ func cloneComposedRelations(source map[string]composedRelation) map[string]compo
 }
 
 func materializeQueryResult(result *queryResult) (*queryResult, error) {
-	defer result.close()
+	return materializeQueryResultContext(nil, result)
+}
+
+func materializeQueryResultContext(context *composedQueryContext, result *queryResult) (*queryResult, error) {
 	if result == nil || result.stream == nil {
 		return result, nil
 	}
+	defer result.close()
+	var resources *statementResources
+	if context != nil && context.executor != nil {
+		resources = context.executor.session.statementResources()
+	}
 	rows := make([][]string, 0)
 	nulls := make([][]bool, 0)
+	var acquired []string
+	var reserved int64
+	release := func() {
+		releaseStatementStrings(resources, acquired)
+		releaseStatementMemory(resources, reserved)
+		acquired, reserved = nil, 0
+	}
 	if err := result.stream(func(row []string, rowNulls []bool) error {
-		rows = append(rows, append([]string(nil), row...))
-		nulls = append(nulls, append([]bool(nil), rowNulls...))
-		return nil
+		return appendMaterializedRow(resources, &acquired, &reserved, &rows, &nulls, row, rowNulls)
 	}); err != nil {
+		release()
 		return nil, err
 	}
-	return &queryResult{columns: result.columns, rows: rows, nulls: nulls, metadata: result.metadata}, nil
+	materialized := &queryResult{columns: result.columns, rows: rows, nulls: nulls, metadata: result.metadata}
+	if resources != nil {
+		materialized.release = release
+	}
+	return materialized, nil
+}
+
+func appendMaterializedRow(resources *statementResources, acquired *[]string, reserved *int64, rows *[][]string, nulls *[][]bool, row []string, rowNulls []bool) error {
+	copiedRow := append([]string(nil), row...)
+	copiedNulls := append([]bool(nil), rowNulls...)
+	overhead := queryResultRowOverhead(copiedRow, copiedNulls)
+	if err := reserveStatementMemory(resources, overhead); err != nil {
+		return err
+	}
+	if _, err := acquireStatementStringsMode(resources, copiedRow, true); err != nil {
+		releaseStatementMemory(resources, overhead)
+		return err
+	}
+	prevRowsCap, prevNullsCap, prevAcquiredCap := cap(*rows), cap(*nulls), cap(*acquired)
+	*acquired = append(*acquired, copiedRow...)
+	*rows = append(*rows, copiedRow)
+	*nulls = append(*nulls, copiedNulls)
+	capDelta := queryResultSliceHeaderBytes(cap(*rows)-prevRowsCap, cap(*nulls)-prevNullsCap, cap(*acquired)-prevAcquiredCap)
+	if err := reserveStatementMemory(resources, capDelta); err != nil {
+		releaseStatementMemory(resources, overhead)
+		return err
+	}
+	*reserved += overhead + capDelta
+	return nil
 }
 
 func boundedMaterializedQueryResult(context *composedQueryContext, result *queryResult) (*queryResult, error) {
-	result, err := materializeQueryResult(result)
+	result, err := materializeQueryResultContext(context, result)
 	if err != nil {
 		return nil, err
 	}
+	result.close()
 	if err := observeQueryResultMemory(context, result); err != nil {
 		return nil, err
 	}
@@ -1273,7 +1414,12 @@ func observeQueryResultMemory(context *composedQueryContext, result *queryResult
 	if context == nil || context.executor == nil || result == nil {
 		return nil
 	}
-	return context.executor.session.observeBufferedMemory(queryResultMemory(result.rows, result.nulls))
+	release, err := acquireQueryResultMemory(context.executor.session.statementResources(), result.rows, result.nulls)
+	if err != nil {
+		return err
+	}
+	attachResultRelease(result, release)
+	return nil
 }
 
 func parseSetQuery(context *composedQueryContext, query string) (setQuery, bool, error) {
@@ -1451,47 +1597,66 @@ func firstNonNegative(left, right int) int {
 	return right
 }
 
+func releaseQueryResult(result *queryResult) {
+	if result != nil {
+		result.close()
+		result.rows, result.nulls = nil, nil
+	}
+}
+
+func closeQueryResults(results []*queryResult) {
+	for index, result := range results {
+		releaseQueryResult(result)
+		results[index] = nil
+	}
+}
+
 func executeSetQuery(context *composedQueryContext, query setQuery, outer *outerRelationScope) (*queryResult, error) {
 	results := make([]*queryResult, len(query.terms))
+	defer closeQueryResults(results)
 	for index, term := range query.terms {
 		result, err := executeComposedSelect(setTermContext(context, query.runtimeKey, index), term, outer)
 		if err != nil {
 			return nil, err
 		}
-		results[index], err = materializeQueryResult(result)
+		results[index], err = materializeQueryResultContext(context, result)
 		if err != nil {
 			return nil, err
 		}
 	}
-	result, err := reduceSetResults(context, results, append([]setQueryOperation(nil), query.operations...))
+	result, err := reduceSetResults(context, append([]*queryResult(nil), results...), append([]setQueryOperation(nil), query.operations...))
+	closeQueryResults(results)
 	if err != nil {
 		return nil, err
 	}
+	if err := finishSetQuery(context, query, result); err != nil {
+		releaseQueryResult(result)
+		return nil, err
+	}
+	return result, nil
+}
+
+func finishSetQuery(context *composedQueryContext, query setQuery, result *queryResult) error {
 	started := time.Now()
 	inputRows := len(result.rows)
 	if err := orderSetResult(result, query.order); err != nil {
-		return nil, err
+		return err
 	}
 	if strings.TrimSpace(query.order) != "" {
 		recordSetStage(context, query.runtimeKey, "sort", inputRows, len(result.rows), queryResultMemory(result.rows, result.nulls), time.Since(started))
 	}
 	limit, err := parseRelationalLimit(query.limit)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	if !limit.present {
+		return nil
 	}
 	started, inputRows = time.Now(), len(result.rows)
 	applySetLimit(result, limit)
-	if limit.present {
-		recordSetStage(context, query.runtimeKey, "limit", inputRows, len(result.rows), queryResultMemory(result.rows, result.nulls), time.Since(started))
-	}
-	return boundedQueryResult(context, result)
-}
-
-func boundedQueryResult(context *composedQueryContext, result *queryResult) (*queryResult, error) {
-	if err := observeQueryResultMemory(context, result); err != nil {
-		return nil, err
-	}
-	return result, nil
+	recordSetStage(context, query.runtimeKey, "limit", inputRows, len(result.rows), queryResultMemory(result.rows, result.nulls), time.Since(started))
+	result.close()
+	return observeQueryResultMemory(context, result)
 }
 
 func setTermContext(context *composedQueryContext, runtimeKey string, index int) *composedQueryContext {
@@ -1499,6 +1664,7 @@ func setTermContext(context *composedQueryContext, runtimeKey string, index int)
 }
 
 func reduceSetResults(context *composedQueryContext, results []*queryResult, operations []setQueryOperation) (*queryResult, error) {
+	defer closeQueryResults(results)
 	var err error
 	operationCount := len(operations)
 	for index := 0; index < operationCount; {
@@ -1511,26 +1677,35 @@ func reduceSetResults(context *composedQueryContext, results []*queryResult, ope
 		}
 		started := time.Now()
 		left, right := results[index], results[index+1]
-		results[index], err = applySetOperation(left, right, operations[index])
+		out, err := applySetOperation(context, left, right, operations[index])
 		if err != nil {
 			return nil, err
 		}
-		recordSetOperation(context, operations[index], left, right, results[index], time.Since(started))
+		recordSetOperation(context, operations[index], left, right, out, time.Since(started))
+		releaseQueryResult(left)
+		releaseQueryResult(right)
+		results[index] = out
 		results, operations = removeSetRightInput(results, operations, index)
 		operationCount--
 	}
 	result := results[0]
+	results[0] = nil
 	for index, operation := range operations {
 		if err := validateSetArity(result, results[index+1]); err != nil {
+			releaseQueryResult(result)
 			return nil, err
 		}
 		started := time.Now()
 		left, right := result, results[index+1]
-		result, err = applySetOperation(left, right, operation)
+		result, err = applySetOperation(context, left, right, operation)
 		if err != nil {
+			releaseQueryResult(left)
 			return nil, err
 		}
 		recordSetOperation(context, operation, left, right, result, time.Since(started))
+		releaseQueryResult(left)
+		releaseQueryResult(right)
+		results[index+1] = nil
 	}
 	return result, nil
 }
@@ -1566,25 +1741,75 @@ func validateSetArity(left, right *queryResult) error {
 	return nil
 }
 
-func applySetOperation(left, right *queryResult, operation setQueryOperation) (*queryResult, error) {
+type setResultBuilder struct {
+	resources *statementResources
+	rows      [][]string
+	nulls     [][]bool
+	acquired  []string
+	reserved  int64
+}
+
+func newSetResultBuilder(context *composedQueryContext) *setResultBuilder {
+	var resources *statementResources
+	if context != nil && context.executor != nil {
+		resources = context.executor.session.statementResources()
+	}
+	return &setResultBuilder{resources: resources}
+}
+
+func (b *setResultBuilder) appendRow(row []string, rowNulls []bool) error {
+	return appendMaterializedRow(b.resources, &b.acquired, &b.reserved, &b.rows, &b.nulls, row, rowNulls)
+}
+
+func (b *setResultBuilder) release() {
+	releaseStatementStrings(b.resources, b.acquired)
+	releaseStatementMemory(b.resources, b.reserved)
+	b.acquired, b.reserved, b.rows, b.nulls = nil, 0, nil, nil
+}
+
+func (b *setResultBuilder) build(columns []string, metadata []columnMetadata) *queryResult {
+	result := &queryResult{columns: columns, rows: b.rows, nulls: b.nulls, metadata: metadata}
+	b.rows, b.nulls = nil, nil
+	if b.resources != nil {
+		result.release = b.release
+	}
+	return result
+}
+
+func applySetOperation(context *composedQueryContext, left, right *queryResult, operation setQueryOperation) (*queryResult, error) {
 	metadata, err := reconcileSetMetadata(left, right)
 	if err != nil {
 		return nil, err
 	}
-	result := &queryResult{columns: append([]string(nil), left.columns...), metadata: metadata}
+	builder := newSetResultBuilder(context)
 	switch operation.kind {
 	case setUnion:
-		appendResultRows(result, left)
-		appendResultRows(result, right)
-		if !operation.all {
-			deduplicateSetRows(result)
-		}
+		err = buildUnionRows(builder, left, right, metadata, operation.all)
 	case setIntersect:
-		selectSetRows(result, left, right, operation.all, true)
+		err = selectSetRows(builder, left, right, metadata, operation.all, true)
 	case setExcept:
-		selectSetRows(result, left, right, operation.all, false)
+		err = selectSetRows(builder, left, right, metadata, operation.all, false)
 	}
-	return result, nil
+	if err != nil {
+		builder.release()
+		return nil, err
+	}
+	return builder.build(append([]string(nil), left.columns...), metadata), nil
+}
+
+func buildUnionRows(builder *setResultBuilder, left, right *queryResult, metadata []columnMetadata, all bool) error {
+	if all {
+		if err := appendResultRows(builder, left, metadata); err != nil {
+			return err
+		}
+		return appendResultRows(builder, right, metadata)
+	}
+	seen := newSetRowIndex(builder.resources, metadata)
+	defer seen.release()
+	if err := appendDistinctResultRows(builder, left, metadata, seen); err != nil {
+		return err
+	}
+	return appendDistinctResultRows(builder, right, metadata, seen)
 }
 
 func reconcileSetMetadata(left, right *queryResult) ([]columnMetadata, error) {
@@ -1733,11 +1958,140 @@ func isCharacterWireType(typ byte) bool {
 	}
 }
 
-func appendResultRows(target, source *queryResult) {
+func appendResultRows(builder *setResultBuilder, source *queryResult, metadata []columnMetadata) error {
 	for index, row := range source.rows {
-		target.rows = append(target.rows, normalizeSetRow(row, resultNullRow(source, index), target.metadata))
-		target.nulls = append(target.nulls, resultNullRow(source, index))
+		nulls := resultNullRow(source, index)
+		if err := builder.appendRow(normalizeSetRow(row, nulls, metadata), nulls); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+type setRowBucketEntry struct {
+	rowIndex int
+	count    int
+}
+
+type setRowIndex struct {
+	resources *statementResources
+	metadata  []columnMetadata
+	buckets   map[uint64][]setRowBucketEntry
+	reserved  int64
+}
+
+func newSetRowIndex(resources *statementResources, metadata []columnMetadata) *setRowIndex {
+	return &setRowIndex{resources: resources, metadata: metadata, buckets: make(map[uint64][]setRowBucketEntry)}
+}
+
+func (idx *setRowIndex) release() {
+	releaseStatementMemory(idx.resources, idx.reserved)
+	idx.buckets, idx.reserved = nil, 0
+}
+
+func (idx *setRowIndex) find(rows [][]string, nulls [][]bool, hash uint64, row []string, rowNulls []bool) int {
+	bucket := idx.buckets[hash]
+	for pos, entry := range bucket {
+		if setRowsEqual(rows[entry.rowIndex], rowNullsAt(nulls, entry.rowIndex), row, rowNulls, idx.metadata) {
+			return pos
+		}
+	}
+	return -1
+}
+
+func (idx *setRowIndex) incrementOrAdd(rows [][]string, nulls [][]bool, rowIndex int, row []string, rowNulls []bool) error {
+	hash := setRowHash(row, rowNulls, idx.metadata)
+	if pos := idx.find(rows, nulls, hash, row, rowNulls); pos >= 0 {
+		idx.buckets[hash][pos].count++
+		return nil
+	}
+	return idx.appendEntry(hash, setRowBucketEntry{rowIndex: rowIndex, count: 1})
+}
+
+func (idx *setRowIndex) appendEntry(hash uint64, entry setRowBucketEntry) error {
+	bucket, found := idx.buckets[hash]
+	prevCap := cap(bucket)
+	bucket = append(bucket, entry)
+	delta := bucketSliceDeltaBytes(found, prevCap, cap(bucket), unsafe.Sizeof(uint64(0)), unsafe.Sizeof([]setRowBucketEntry{}), unsafe.Sizeof(setRowBucketEntry{}))
+	if err := reserveStatementMemory(idx.resources, delta); err != nil {
+		return err
+	}
+	idx.reserved += delta
+	idx.buckets[hash] = bucket
+	return nil
+}
+
+func (idx *setRowIndex) consume(rows [][]string, nulls [][]bool, hash uint64, row []string, rowNulls []bool, decrement bool) bool {
+	pos := idx.find(rows, nulls, hash, row, rowNulls)
+	if pos < 0 || idx.buckets[hash][pos].count <= 0 {
+		return false
+	}
+	if decrement {
+		idx.buckets[hash][pos].count--
+	}
+	return true
+}
+
+func rowNullsAt(nulls [][]bool, index int) []bool {
+	if index < 0 || index >= len(nulls) {
+		return nil
+	}
+	return nulls[index]
+}
+
+func setRowHash(row []string, nulls []bool, metadata []columnMetadata) uint64 {
+	hasher := fnv.New64a()
+	var lengthBuf [20]byte
+	for index, value := range row {
+		if index < len(nulls) && nulls[index] {
+			_, _ = hasher.Write([]byte{'N', ';'})
+			continue
+		}
+		key := setComparisonKey(value, metadata[index])
+		_, _ = hasher.Write(strconv.AppendInt(lengthBuf[:0], int64(len(key)), 10))
+		_, _ = hasher.Write([]byte{':'})
+		_, _ = hasher.Write([]byte(key))
+		_, _ = hasher.Write([]byte{';'})
+	}
+	return hasher.Sum64()
+}
+
+func setRowsEqual(leftRow []string, leftNulls []bool, rightRow []string, rightNulls []bool, metadata []columnMetadata) bool {
+	if len(leftRow) != len(rightRow) {
+		return false
+	}
+	for index, leftValue := range leftRow {
+		leftNull := index < len(leftNulls) && leftNulls[index]
+		rightNull := index < len(rightNulls) && rightNulls[index]
+		if leftNull != rightNull {
+			return false
+		}
+		if leftNull {
+			continue
+		}
+		if setComparisonKey(leftValue, metadata[index]) != setComparisonKey(rightRow[index], metadata[index]) {
+			return false
+		}
+	}
+	return true
+}
+
+func appendDistinctResultRows(builder *setResultBuilder, source *queryResult, metadata []columnMetadata, seen *setRowIndex) error {
+	for index, row := range source.rows {
+		nulls := resultNullRow(source, index)
+		normalized := normalizeSetRow(row, nulls, metadata)
+		hash := setRowHash(normalized, nulls, metadata)
+		if seen.find(builder.rows, builder.nulls, hash, normalized, nulls) >= 0 {
+			continue
+		}
+		if err := builder.appendRow(normalized, nulls); err != nil {
+			return err
+		}
+		if err := seen.appendEntry(hash, setRowBucketEntry{rowIndex: len(builder.rows) - 1, count: 1}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func normalizeSetRow(row []string, nulls []bool, metadata []columnMetadata) []string {
@@ -1782,64 +2136,40 @@ func resultNullRow(result *queryResult, index int) []bool {
 	return append([]bool(nil), result.nulls[index]...)
 }
 
-func deduplicateSetRows(result *queryResult) {
-	seen := make(map[string]bool, len(result.rows))
-	rows, nulls := result.rows[:0], result.nulls[:0]
-	for index, row := range result.rows {
-		key := setResultRowKey(row, resultNullRow(result, index), result.metadata)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		rows, nulls = append(rows, row), append(nulls, resultNullRow(result, index))
-	}
-	result.rows, result.nulls = rows, nulls
-}
-
-func selectSetRows(target, left, right *queryResult, all, intersection bool) {
-	rightCounts := make(map[string]int, len(right.rows))
+func selectSetRows(builder *setResultBuilder, left, right *queryResult, metadata []columnMetadata, all, intersection bool) error {
+	rightIndex := newSetRowIndex(builder.resources, metadata)
+	defer rightIndex.release()
 	for index, row := range right.rows {
-		rightCounts[setResultRowKey(row, resultNullRow(right, index), target.metadata)]++
+		if err := rightIndex.incrementOrAdd(right.rows, right.nulls, index, row, resultNullRow(right, index)); err != nil {
+			return err
+		}
 	}
-	emitted := make(map[string]bool)
+	emitted := newSetRowIndex(builder.resources, metadata)
+	defer emitted.release()
 	for index, row := range left.rows {
 		nulls := resultNullRow(left, index)
-		key := setResultRowKey(row, nulls, target.metadata)
-		if !includeSetRow(key, rightCounts, emitted, all, intersection) {
+		hash := setRowHash(row, nulls, metadata)
+		match := rightIndex.consume(right.rows, right.nulls, hash, row, nulls, all)
+		if !shouldEmitSetRow(left, emitted, hash, row, nulls, match, all, intersection) {
 			continue
 		}
-		emitted[key] = true
-		target.rows = append(target.rows, normalizeSetRow(row, nulls, target.metadata))
-		target.nulls = append(target.nulls, nulls)
+		if err := builder.appendRow(normalizeSetRow(row, nulls, metadata), nulls); err != nil {
+			return err
+		}
+		if !all {
+			if err := emitted.appendEntry(hash, setRowBucketEntry{rowIndex: index, count: 1}); err != nil {
+				return err
+			}
+		}
 	}
+	return nil
 }
 
-func includeSetRow(key string, rightCounts map[string]int, emitted map[string]bool, all, intersection bool) bool {
-	match := rightCounts[key] > 0
-	if all && match {
-		rightCounts[key]--
-		return intersection
-	}
+func shouldEmitSetRow(left *queryResult, emitted *setRowIndex, hash uint64, row []string, nulls []bool, match, all, intersection bool) bool {
 	if all {
-		return !intersection
+		return match == intersection
 	}
-	return match == intersection && !emitted[key]
-}
-
-func setResultRowKey(row []string, nulls []bool, metadata []columnMetadata) string {
-	var builder strings.Builder
-	for index, value := range row {
-		if index < len(nulls) && nulls[index] {
-			builder.WriteString("N;")
-			continue
-		}
-		value = setComparisonKey(value, metadata[index])
-		builder.WriteString(strconv.Itoa(len(value)))
-		builder.WriteByte(':')
-		builder.WriteString(value)
-		builder.WriteByte(';')
-	}
-	return builder.String()
+	return match == intersection && emitted.find(left.rows, left.nulls, hash, row, nulls) < 0
 }
 
 func setComparisonKey(value string, metadata columnMetadata) string {
@@ -1910,13 +2240,31 @@ func orderSetResult(result *queryResult, orderText string) error {
 }
 
 func reorderSetResult(result *queryResult, permutation []int) {
-	rows := make([][]string, len(permutation))
-	nulls := make([][]bool, len(permutation))
-	for index, source := range permutation {
-		rows[index] = result.rows[source]
-		nulls[index] = resultNullRow(result, source)
+	columnCount := len(result.columns)
+	for missing := len(result.rows) - len(result.nulls); missing > 0; missing-- {
+		result.nulls = append(result.nulls, make([]bool, columnCount))
 	}
-	result.rows, result.nulls = rows, nulls
+	for start := range permutation {
+		if permutation[start] < 0 || permutation[start] == start {
+			continue
+		}
+		applyPermutationCycle(result, permutation, start)
+	}
+}
+
+func applyPermutationCycle(result *queryResult, permutation []int, start int) {
+	row, rowNulls := result.rows[start], result.nulls[start]
+	current := start
+	for {
+		next := permutation[current]
+		permutation[current] = -1
+		if next == start {
+			result.rows[current], result.nulls[current] = row, rowNulls
+			return
+		}
+		result.rows[current], result.nulls[current] = result.rows[next], result.nulls[next]
+		current = next
+	}
 }
 
 func setOrderColumn(expression string, columns []string) (int, error) {
@@ -1977,7 +2325,14 @@ func applySetLimit(result *queryResult, limit relationalLimit) {
 	}
 	start := min(limit.offset, len(result.rows))
 	end := min(start+limit.count, len(result.rows))
-	result.rows, result.nulls = result.rows[start:end], result.nulls[start:end]
+	kept := end - start
+	rows := make([][]string, kept)
+	copy(rows, result.rows[start:end])
+	nulls := make([][]bool, kept)
+	copy(nulls, result.nulls[start:end])
+	clear(result.rows)
+	clear(result.nulls)
+	result.rows, result.nulls = rows, nulls
 }
 
 func stripWholeQueryParentheses(query string) string {

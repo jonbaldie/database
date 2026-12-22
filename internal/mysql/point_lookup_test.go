@@ -39,10 +39,14 @@ func TestLiveExplanationDoesNotDisablePointLookup(t *testing.T) {
 	recorder, finish := server.explanations.begin(executor.session.connectionID, &queryexplanation.Document{}, executor.session)
 	defer finish()
 	plan.runtime = newSelectRuntimeBinding(recorder, plan)
-	result, ok := tryRelationalPointLookup(plan)
+	result, ok, err := tryRelationalPointLookup(plan)
+	if err != nil {
+		t.Fatalf("point lookup error: %v", err)
+	}
 	if !ok {
 		t.Fatal("expected point lookup during live explanation")
 	}
+	defer result.close()
 	if len(result.rows) != 1 || result.rows[0][0] != "7" || result.rows[0][1] != "grace" {
 		t.Fatalf("point lookup rows = %#v", result.rows)
 	}

@@ -2515,11 +2515,16 @@ func materializedInsertSelectGroups(plan *relationalSelectPlan, materialize bool
 	if !materialize {
 		return nil, nil
 	}
-	resultRows, err := collectRelationalResultRows(plan)
+	resultRows, release, err := collectRelationalResultRows(plan)
 	if err != nil {
 		return nil, err
 	}
-	return insertSelectGroups(plan.shapeRows(resultRows)), nil
+	defer release()
+	shaped, err := plan.shapeRows(resultRows)
+	if err != nil {
+		return nil, err
+	}
+	return insertSelectGroups(shaped), nil
 }
 
 func insertSelectGroups(rows []relationalResultRow) [][]string {
