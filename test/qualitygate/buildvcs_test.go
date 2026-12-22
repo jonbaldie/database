@@ -67,10 +67,10 @@ func probe(ctx context.Context) {
 import "os/exec"
 func f() { _ = exec.Command("go", "build", "./cmd/database") }
 `)
-	writeFixture("Makefile", "build:\n\t$(GO) build \\\n\t\t-buildvcs=false ./cmd/database\nshow:\n\t@echo '$(shell $(GO) list ./...)'\n")
+	writeFixture("Makefile", "build:\n\t$(GO) build \\\n\t\t-buildvcs=false -ldflags '$(LDFLAGS)' ./cmd/database\nshow:\n\t@echo '$(shell $(GO) list ./...)'\n")
 	writeFixture("Dockerfile", "RUN go build \\\n    -trimpath -buildvcs=false ./cmd/database\n")
 	writeFixture("dev.Dockerfile", "FROM scratch\n")
-	writeFixture("scripts/bad.sh", "#!/bin/sh\ngo build ./cmd/database # -buildvcs=false\ngo list -buildvcs=false ./... && go build ./cmd/database\ngo build\npackages=\"$(go list ./...)\"\ngo list -buildvcs=false ./... & go build ./cmd/database\ngo build $(go list -buildvcs=false ./...)\ngo build `go list -buildvcs=false ./cmd/database`\ngo list -buildvcs=false ./... & go build>/dev/null\ngo list -f '$(go list -buildvcs=false {{.ImportPath}})' ./cmd/database\nif (( $# == 0 )); then go build ./cmd/database; fi\ngo list -f '-buildvcs=false' ./cmd/database\ngo build -buildvcs=false -buildvcs=true ./cmd/database\ngo list -buildvcs false ./cmd/database\ngo list -buildvcs -f '-buildvcs=false' ./cmd/database\ngo list >$(printf /dev/null) -f '-buildvcs=false' ./cmd/database\ngo list -modcacherw -f '-buildvcs=false' ./cmd/database\ngo list -f $(printf \"\") -buildvcs=false ./cmd/database\ngo list -buildvcs=false >$(printf /dev/null)< /dev/null -buildvcs=true ./cmd/database\ngo list -buildvcs=false $(printf \"\") -f $(printf fmt) -buildvcs=true ./cmd/database\ngo list -buildvcs=false >| /dev/null -buildvcs=true ./cmd/database\ngo list -buildvcs=false -modcacherw -buildvcs ./cmd/database\ngo list -buildvcs=false -f=$(printf \"fmt -buildvcs=true\") ./cmd/database\ngo list -buildvcs=false $(printf \"\")$(printf \"\") -buildvcs=true ./cmd/database\ngo list -buildvcs=false -f \"1\">|/dev/null -buildvcs=true ./cmd/database\ngo -C . list ./cmd/database\ngo -C . -- list ./cmd/database\ngo list -buildvcs=false -f=\\>$(printf \"fmt -buildvcs=true\") ./cmd/database\ngo list -buildvcs=false -f=\\>`printf \"fmt -buildvcs=true\"` ./cmd/database\n")
+	writeFixture("scripts/bad.sh", "#!/bin/sh\ngo build ./cmd/database # -buildvcs=false\ngo list -buildvcs=false ./... && go build ./cmd/database\ngo build\npackages=\"$(go list ./...)\"\ngo list -buildvcs=false ./... & go build ./cmd/database\ngo build $(go list -buildvcs=false ./...)\ngo build `go list -buildvcs=false ./cmd/database`\ngo list -buildvcs=false ./... & go build>/dev/null\ngo list -f '$(go list -buildvcs=false {{.ImportPath}})' ./cmd/database\nif (( $# == 0 )); then go build ./cmd/database; fi\ngo list -f '-buildvcs=false' ./cmd/database\ngo build -buildvcs=false -buildvcs=true ./cmd/database\ngo list -buildvcs false ./cmd/database\ngo list -buildvcs -f '-buildvcs=false' ./cmd/database\ngo list >$(printf /dev/null) -f '-buildvcs=false' ./cmd/database\ngo list -modcacherw -f '-buildvcs=false' ./cmd/database\ngo list -f $(printf \"\") -buildvcs=false ./cmd/database\ngo list -buildvcs=false >$(printf /dev/null)< /dev/null -buildvcs=true ./cmd/database\ngo list -buildvcs=false $(printf \"\") -f $(printf fmt) -buildvcs=true ./cmd/database\ngo list -buildvcs=false >| /dev/null -buildvcs=true ./cmd/database\ngo list -buildvcs=false -modcacherw -buildvcs ./cmd/database\ngo list -buildvcs=false -f=$(printf \"fmt -buildvcs=true\") ./cmd/database\ngo list -buildvcs=false $(printf \"\")$(printf \"\") -buildvcs=true ./cmd/database\ngo list -buildvcs=false -f \"1\">|/dev/null -buildvcs=true ./cmd/database\ngo -C . list ./cmd/database\ngo -C . -- list ./cmd/database\ngo list -buildvcs=false -f=\\>$(printf \"fmt -buildvcs=true\") ./cmd/database\ngo list -buildvcs=false -f=\\>`printf \"fmt -buildvcs=true\"` ./cmd/database\ngo list \"$(printf %s -f=)-buildvcs=false\" ./cmd/database\ngo list \"`printf %s -f=`-buildvcs=false\" ./cmd/database\ngo -C cmd/database -- list -buildvcs=false -f=\\>|go list ./cmd/database\n")
 	writeFixture("scripts/good.sh", "#!/bin/sh\ngo build 2>&1 \\\n  -buildvcs=false ./cmd/database\npackages=\"$(go list -buildvcs=false ./...)\"\ngo list -buildvcs=false -f '{{.ImportPath}}' ./cmd/database\ngo list -buildvcs=false>/dev/null ./cmd/database\ngo list -buildvcs -buildvcs=false ./cmd/database\ngo list >$(printf /dev/null) -buildvcs=false ./cmd/database\ngo list -modcacherw -buildvcs=false ./cmd/database\ngo list >| /dev/null -buildvcs=false ./cmd/database\ngo -C . list -buildvcs=false ./cmd/database\ngo -C . -- list -buildvcs=false ./cmd/database\ngo list -buildvcs=false -f='__unquoted_subst__' ./cmd/database\n")
 	writeFixture("scripts/ci/helper.py", "import asyncio, subprocess\nsubprocess.check_output([\n    \"go\",\n    \"list\",\n    \"-buildvcs=false\",\n    \"./...\",\n])\nasyncio.create_subprocess_exec(\"go\", \"list\", \"-buildvcs=false\", \"./cmd/database\")\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-modcacherw\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"-C\", \".\", \"list\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"-C\", \".\", \"--\", \"list\", \"-buildvcs=false\", \"./cmd/database\"])\n")
 	writeFixture("scripts/ci/test_probe.py", "import asyncio, subprocess\nsubprocess.check_output([\n    \"go\",\n    \"list\",\n    \"./...\",\n])\nasyncio.create_subprocess_exec(\"go\", \"list\", \"./cmd/database\")\nsubprocess.check_output([\"go\", \"list\", \"-f\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"build\", \"-buildvcs=false\", \"-buildvcs=true\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs\", \"false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs\", \"-f\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-modcacherw\", \"-f\", \"-buildvcs=false\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"list\", \"-buildvcs=false\", \"-modcacherw\", \"-buildvcs\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"-C\", \".\", \"list\", \"./cmd/database\"])\nsubprocess.check_output([\"go\", \"-C\", \".\", \"--\", \"list\", \"./cmd/database\"])\n")
@@ -116,6 +116,9 @@ func f() { _ = exec.Command("go", "build", "./cmd/database") }
 		"scripts/bad.sh:27:",
 		"scripts/bad.sh:28:",
 		"scripts/bad.sh:29:",
+		"scripts/bad.sh:30:",
+		"scripts/bad.sh:31:",
+		"scripts/bad.sh:32:",
 		"scripts/ci/test_probe.py:2:",
 		"scripts/ci/test_probe.py:7:",
 		"scripts/ci/test_probe.py:8:",
@@ -402,14 +405,10 @@ func findShellBuildVCSViolations(t *testing.T, root string) []string {
 	var violations []string
 	for _, path := range candidates {
 		rel, _ := filepath.Rel(root, path)
-		expandInSingleQuotes := filepath.Base(path) == "Makefile"
+		isMakefile := filepath.Base(path) == "Makefile"
 		for _, logical := range logicalLines(readFile(t, path)) {
-			code := stripTrailingComment(logical.text)
-			if code == "" {
-				continue
-			}
-			for _, segment := range splitShellSegments(code, expandInSingleQuotes) {
-				if shellSegmentMissingBuildVCS(segment, expandInSingleQuotes) {
+			for _, cmd := range lexShellCommands(logical.text, isMakefile) {
+				if shellCommandMissingBuildVCS(cmd) {
 					violations = append(violations, rel+":"+strconv.Itoa(logical.startLine)+": go build/list invocation must pass -buildvcs=false so git worktree runs succeed")
 				}
 			}
@@ -445,191 +444,12 @@ func logicalLines(content string) []logicalLine {
 	return result
 }
 
-func stripTrailingComment(line string) string {
-	inSingle := false
-	inDouble := false
-	escaped := false
-	for i := 0; i < len(line); i++ {
-		ch := line[i]
-		if escaped {
-			escaped = false
-			continue
-		}
-		if ch == '\\' && !inSingle {
-			escaped = true
-			continue
-		}
-		if ch == '\'' && !inDouble {
-			inSingle = !inSingle
-			continue
-		}
-		if ch == '"' && !inSingle {
-			inDouble = !inDouble
-			continue
-		}
-		if ch == '#' && !inSingle && !inDouble && isCommentStartBoundary(line, i) {
-			return strings.TrimSpace(line[:i])
-		}
-	}
-	return strings.TrimSpace(line)
-}
-
-func isCommentStartBoundary(line string, i int) bool {
-	if i == 0 {
-		return true
-	}
-	switch line[i-1] {
-	case ' ', '\t', ';', '|', '&', '(':
-		return true
-	default:
-		return false
-	}
-}
-
-func splitShellSegments(line string, expandInSingleQuotes bool) []string {
-	var segments []string
-	var collect func(s string)
-	collect = func(s string) {
-		inSingle := false
-		inDouble := false
-		escaped := false
-		start := 0
-		for i := 0; i < len(s); i++ {
-			ch := s[i]
-			if escaped {
-				escaped = false
-				continue
-			}
-			if ch == '\\' && !inSingle {
-				escaped = true
-				continue
-			}
-			if ch == '\'' && !inDouble {
-				inSingle = !inSingle
-				continue
-			}
-			if ch == '"' && !inSingle {
-				inDouble = !inDouble
-				continue
-			}
-			if (!inSingle || expandInSingleQuotes) && ch == '$' && i+1 < len(s) && s[i+1] == '(' {
-				if end := findMatchingParen(s, i+2); end > i+2 {
-					collect(s[i+2 : end])
-					i = end
-					continue
-				}
-			}
-			if !inSingle && ch == '`' {
-				if end := findClosingBacktick(s, i+1); end > i+1 {
-					collect(s[i+1 : end])
-					i = end
-					continue
-				}
-			}
-			if inSingle || inDouble {
-				continue
-			}
-			if isShellCommandSeparator(s, i) {
-				if seg := strings.TrimSpace(s[start:i]); seg != "" {
-					segments = append(segments, seg)
-				}
-				if (ch == '|' && i+1 < len(s) && s[i+1] == '|') || (ch == '&' && i+1 < len(s) && s[i+1] == '&') {
-					i++
-				}
-				start = i + 1
-			}
-		}
-		if seg := strings.TrimSpace(s[start:]); seg != "" {
-			segments = append(segments, seg)
-		}
-	}
-	collect(line)
-	return segments
-}
-
-func findClosingBacktick(s string, start int) int {
-	escaped := false
-	for i := start; i < len(s); i++ {
-		if escaped {
-			escaped = false
-			continue
-		}
-		if s[i] == '\\' {
-			escaped = true
-			continue
-		}
-		if s[i] == '`' {
-			return i
-		}
-	}
-	return -1
-}
-
-func findMatchingParen(s string, start int) int {
-	depth := 1
-	inSingle := false
-	inDouble := false
-	escaped := false
-	for i := start; i < len(s); i++ {
-		ch := s[i]
-		if escaped {
-			escaped = false
-			continue
-		}
-		if ch == '\\' && !inSingle {
-			escaped = true
-			continue
-		}
-		if ch == '\'' && !inDouble {
-			inSingle = !inSingle
-			continue
-		}
-		if ch == '"' && !inSingle {
-			inDouble = !inDouble
-			continue
-		}
-		if inSingle || inDouble {
-			continue
-		}
-		if ch == '(' {
-			depth++
-		} else if ch == ')' {
-			depth--
-			if depth == 0 {
-				return i
-			}
-		}
-	}
-	return -1
-}
-
-func isShellCommandSeparator(s string, i int) bool {
-	ch := s[i]
-	if ch == ';' {
-		return true
-	}
-	if ch == '|' {
-		return !(i > 0 && s[i-1] == '>')
-	}
-	if ch != '&' {
-		return false
-	}
-	if i > 0 && (s[i-1] == '>' || s[i-1] == '<') {
-		return false
-	}
-	if i+1 < len(s) && s[i+1] == '>' {
-		return false
-	}
-	return true
-}
-
 type shellWord struct {
-	text             string
-	hasUnquotedSubst bool
+	text     string
+	hasSubst bool
 }
 
-func shellSegmentMissingBuildVCS(segment string, expandInSingleQuotes bool) bool {
-	words := shellCommandWords(segment, expandInSingleQuotes)
+func shellCommandMissingBuildVCS(words []shellWord) bool {
 	texts := make([]string, len(words))
 	for i, w := range words {
 		texts[i] = w.text
@@ -645,7 +465,7 @@ func shellSegmentMissingBuildVCS(segment string, expandInSingleQuotes bool) bool
 		}
 		flagOffset := len(words) - len(flagTexts)
 		for _, w := range words[flagOffset:] {
-			if w.hasUnquotedSubst {
+			if w.hasSubst {
 				return true
 			}
 		}
@@ -654,105 +474,244 @@ func shellSegmentMissingBuildVCS(segment string, expandInSingleQuotes bool) bool
 	return false
 }
 
-func shellCommandWords(s string, expandInSingleQuotes bool) []shellWord {
-	var args []shellWord
-	var cur strings.Builder
+type shellLexer struct {
+	s          string
+	isMakefile bool
+	i          int
+	commands   [][]shellWord
+	current    []shellWord
+	cur        strings.Builder
+	hasToken   bool
+	wordQuoted bool
+	wordSubst  bool
+	skipNext   bool
+}
+
+func lexShellCommands(line string, isMakefile bool) [][]shellWord {
+	l := &shellLexer{s: line, isMakefile: isMakefile}
+	l.scan(false)
+	return l.commands
+}
+
+func (l *shellLexer) flushWord() {
+	if !l.hasToken {
+		return
+	}
+	w := shellWord{text: l.cur.String(), hasSubst: l.wordSubst}
+	l.cur.Reset()
+	l.hasToken = false
+	l.wordQuoted = false
+	l.wordSubst = false
+	if l.skipNext {
+		l.skipNext = false
+		return
+	}
+	l.current = append(l.current, w)
+}
+
+func (l *shellLexer) flushCommand() {
+	l.flushWord()
+	l.skipNext = false
+	if len(l.current) > 0 {
+		l.commands = append(l.commands, l.current)
+		l.current = nil
+	}
+}
+
+func (l *shellLexer) scan(stopAtCloseParen bool) {
 	inSingle := false
 	inDouble := false
-	escaped := false
-	hasToken := false
-	wordQuoted := false
-	wordHasUnquotedSubst := false
-	skipNextWord := false
-	flush := func() {
-		if !hasToken {
-			return
-		}
-		word := shellWord{text: cur.String(), hasUnquotedSubst: wordHasUnquotedSubst}
-		cur.Reset()
-		hasToken = false
-		wordQuoted = false
-		wordHasUnquotedSubst = false
-		if skipNextWord {
-			skipNextWord = false
-			return
-		}
-		args = append(args, word)
-	}
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if escaped {
-			cur.WriteByte(ch)
-			hasToken = true
-			wordQuoted = true
-			escaped = false
-			continue
-		}
+	parenDepth := 0
+	for ; l.i < len(l.s); l.i++ {
+		ch := l.s[l.i]
 		if ch == '\\' && !inSingle {
-			escaped = true
-			hasToken = true
-			wordQuoted = true
+			if l.i+1 < len(l.s) {
+				l.i++
+				l.cur.WriteByte(l.s[l.i])
+			}
+			l.hasToken = true
+			l.wordQuoted = true
 			continue
 		}
 		if ch == '\'' && !inDouble {
 			inSingle = !inSingle
-			hasToken = true
-			wordQuoted = true
+			l.hasToken = true
+			l.wordQuoted = true
 			continue
 		}
 		if ch == '"' && !inSingle {
 			inDouble = !inDouble
-			hasToken = true
-			wordQuoted = true
+			l.hasToken = true
+			l.wordQuoted = true
 			continue
 		}
-		if (!inSingle || expandInSingleQuotes) && ch == '$' && i+1 < len(s) && s[i+1] == '(' {
-			if end := findMatchingParen(s, i+2); end > i+2 {
-				if s[i+2:end] == "GO" {
-					cur.WriteString("$(GO)")
-				} else if !inDouble && !inSingle {
-					wordHasUnquotedSubst = true
-				}
-				hasToken = true
-				i = end
-				continue
-			}
+		if (!inSingle || l.isMakefile) && ch == '$' && l.i+1 < len(l.s) && l.s[l.i+1] == '(' {
+			l.consumeDollarParen()
+			continue
 		}
 		if !inSingle && ch == '`' {
-			if end := findClosingBacktick(s, i+1); end > i+1 {
-				if !inDouble {
-					wordHasUnquotedSubst = true
+			l.consumeBacktick()
+			continue
+		}
+		if inSingle || inDouble {
+			l.cur.WriteByte(ch)
+			l.hasToken = true
+			continue
+		}
+		if stopAtCloseParen {
+			if ch == '(' {
+				parenDepth++
+			} else if ch == ')' {
+				if parenDepth == 0 {
+					l.flushCommand()
+					return
 				}
-				hasToken = true
-				i = end
-				continue
+				parenDepth--
 			}
 		}
-		if !inSingle && !inDouble && (ch == ' ' || ch == '\t') {
-			flush()
+		if ch == '#' && !l.hasToken {
+			break
+		}
+		if ch == ' ' || ch == '\t' {
+			l.flushWord()
 			continue
 		}
-		if !inSingle && !inDouble && (ch == '>' || ch == '<') {
-			if hasToken && !wordQuoted && !wordHasUnquotedSubst && isAllDigits(cur.String()) {
-				cur.Reset()
-				hasToken = false
-				wordQuoted = false
+		if ch == ';' || ch == '|' || (ch == '&' && !(l.i+1 < len(l.s) && l.s[l.i+1] == '>')) {
+			l.flushCommand()
+			if (ch == '|' && l.i+1 < len(l.s) && l.s[l.i+1] == '|') || (ch == '&' && l.i+1 < len(l.s) && l.s[l.i+1] == '&') {
+				l.i++
+			}
+			continue
+		}
+		if ch == '>' || ch == '<' || (ch == '&' && l.i+1 < len(l.s) && l.s[l.i+1] == '>') {
+			if ch != '&' && l.hasToken && !l.wordQuoted && !l.wordSubst && isAllDigits(l.cur.String()) {
+				l.cur.Reset()
+				l.hasToken = false
 			} else {
-				flush()
+				l.flushWord()
 			}
-			i = consumeRedirection(s, i, &skipNextWord)
+			l.consumeRedirection(ch == '&', stopAtCloseParen)
 			continue
 		}
-		if !inSingle && !inDouble && ch == '&' && i+1 < len(s) && s[i+1] == '>' {
-			flush()
-			i = consumeRedirection(s, i+1, &skipNextWord)
-			continue
-		}
-		cur.WriteByte(ch)
-		hasToken = true
+		l.cur.WriteByte(ch)
+		l.hasToken = true
 	}
-	flush()
-	return args
+	l.flushCommand()
+}
+
+func (l *shellLexer) consumeDollarParen() {
+	start := l.i + 2
+	sub := &shellLexer{s: l.s, isMakefile: l.isMakefile, i: start}
+	sub.scan(true)
+	end := sub.i
+	inner := l.s[start:end]
+	l.i = end
+	if l.isMakefile && isSimpleMakeVar(inner) {
+		l.cur.WriteString("$(")
+		l.cur.WriteString(inner)
+		l.cur.WriteByte(')')
+		l.hasToken = true
+		return
+	}
+	l.commands = append(l.commands, sub.commands...)
+	l.hasToken = true
+	l.wordSubst = true
+}
+
+func isSimpleMakeVar(inner string) bool {
+	if inner == "" {
+		return false
+	}
+	for i := 0; i < len(inner); i++ {
+		c := inner[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func (l *shellLexer) consumeBacktick() {
+	start := l.i + 1
+	end := start
+	escaped := false
+	for end < len(l.s) {
+		if escaped {
+			escaped = false
+			end++
+			continue
+		}
+		if l.s[end] == '\\' {
+			escaped = true
+			end++
+			continue
+		}
+		if l.s[end] == '`' {
+			break
+		}
+		end++
+	}
+	inner := l.s[start:end]
+	l.commands = append(l.commands, lexShellCommands(inner, l.isMakefile)...)
+	l.i = end
+	l.hasToken = true
+	l.wordSubst = true
+}
+
+func (l *shellLexer) consumeRedirection(leadingAmp, stopAtCloseParen bool) {
+	if leadingAmp {
+		l.i++
+	}
+	op := l.s[l.i]
+	if op == '<' && l.i+2 < len(l.s) && l.s[l.i+1] == '<' && l.s[l.i+2] == '<' {
+		l.i += 2
+	} else if l.i+1 < len(l.s) && (l.s[l.i+1] == op || l.s[l.i+1] == '&' || (op == '>' && l.s[l.i+1] == '|') || (op == '<' && l.s[l.i+1] == '>')) {
+		l.i++
+	}
+	if l.i+1 >= len(l.s) {
+		return
+	}
+	if l.s[l.i+1] == ' ' || l.s[l.i+1] == '\t' {
+		l.skipNext = true
+		return
+	}
+	inSingle := false
+	inDouble := false
+	for l.i+1 < len(l.s) {
+		l.i++
+		ch := l.s[l.i]
+		if ch == '\\' && !inSingle {
+			if l.i+1 < len(l.s) {
+				l.i++
+			}
+			continue
+		}
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if (!inSingle || l.isMakefile) && ch == '$' && l.i+1 < len(l.s) && l.s[l.i+1] == '(' {
+			savedHas, savedSubst := l.hasToken, l.wordSubst
+			l.consumeDollarParen()
+			l.hasToken, l.wordSubst = savedHas, savedSubst
+			l.cur.Reset()
+			continue
+		}
+		if !inSingle && ch == '`' {
+			savedHas, savedSubst := l.hasToken, l.wordSubst
+			l.consumeBacktick()
+			l.hasToken, l.wordSubst = savedHas, savedSubst
+			continue
+		}
+		if !inSingle && !inDouble && (ch == ' ' || ch == '\t' || ch == '>' || ch == '<' || ch == ';' || ch == '|' || ch == '&' || (stopAtCloseParen && ch == ')')) {
+			l.i--
+			return
+		}
+	}
 }
 
 func isAllDigits(s string) bool {
@@ -765,59 +724,4 @@ func isAllDigits(s string) bool {
 		}
 	}
 	return true
-}
-
-func consumeRedirection(s string, opIndex int, skipNextWord *bool) int {
-	i := opIndex
-	if s[i] == '<' && i+2 < len(s) && s[i+1] == '<' && s[i+2] == '<' {
-		i += 2
-	} else if i+1 < len(s) && (s[i+1] == s[i] || s[i+1] == '&' || (s[i] == '>' && s[i+1] == '|') || (s[i] == '<' && s[i+1] == '>')) {
-		i++
-	}
-	if i+1 >= len(s) {
-		return i
-	}
-	if s[i+1] == ' ' || s[i+1] == '\t' {
-		*skipNextWord = true
-		return i
-	}
-	inSingle := false
-	inDouble := false
-	escaped := false
-	for i+1 < len(s) {
-		i++
-		ch := s[i]
-		if escaped {
-			escaped = false
-			continue
-		}
-		if ch == '\\' && !inSingle {
-			escaped = true
-			continue
-		}
-		if ch == '\'' && !inDouble {
-			inSingle = !inSingle
-			continue
-		}
-		if ch == '"' && !inSingle {
-			inDouble = !inDouble
-			continue
-		}
-		if !inSingle && ch == '$' && i+1 < len(s) && s[i+1] == '(' {
-			if end := findMatchingParen(s, i+2); end > i+2 {
-				i = end
-				continue
-			}
-		}
-		if !inSingle && ch == '`' {
-			if end := findClosingBacktick(s, i+1); end > i+1 {
-				i = end
-				continue
-			}
-		}
-		if !inSingle && !inDouble && (ch == ' ' || ch == '\t' || ch == '>' || ch == '<') {
-			return i - 1
-		}
-	}
-	return i
 }
