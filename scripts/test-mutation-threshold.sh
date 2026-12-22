@@ -108,6 +108,10 @@ if [[ "$tests_status" -ne 0 ]]; then
 	echo "mutation threshold regression: boundary tests did not pass the 0.80 gate" >&2
 	exit 1
 fi
+if ! grep -Fq 'Building per-test coverage map' "$tests_output"; then
+	echo "mutation threshold regression: per-test coverage filtering was not enabled" >&2
+	exit 1
+fi
 if ! grep -Fq 'mutation score is 100.00%' "$tests_output" || ! grep -Fq 'covered-code mutation score is 100.00%' "$tests_output"; then
 	echo "mutation threshold regression: boundary tests did not kill all fixture mutants" >&2
 	exit 1
@@ -176,3 +180,29 @@ if ! grep -Fq 'mutation score is 100.00%' "$temporary_directory/slow-suite.log";
 	exit 1
 fi
 echo "mutation threshold regression: the mutant budget follows the healthy baseline"
+
+warm_gocache="$temporary_directory/warm-gocache"
+mkdir -p "$warm_gocache"
+printf 'GOCACHE=%s\n' "$warm_gocache" > "$temporary_directory/go.env"
+env -u GOCACHE GOENV="$temporary_directory/go.env" GITHUB_BASE_SHA="$local_base" "$gate_script" > "$temporary_directory/gocache.log" 2>&1
+if [[ -z "$(ls -A "$warm_gocache")" ]]; then
+	echo "mutation threshold regression: unset GOCACHE did not reuse go env GOCACHE" >&2
+	exit 1
+fi
+echo "mutation threshold regression: unset GOCACHE reused go env GOCACHE"
+
+git checkout -q -- positive.go
+rm -f slow_test.go
+git checkout -qb diverged-base "$base"
+printf 'package mutationprobe\n\nfunc Unchanged(n int) bool { return n > 200 }\n' > positive.go
+git add positive.go
+git commit -qm "base branch advances on untouched function"
+diverged_base="$(git rev-parse HEAD)"
+git checkout -q -
+GITHUB_BASE_SHA="$diverged_base" "$gate_script" > "$temporary_directory/diverged.log" 2>&1
+if ! grep -Fq 'mutation score is 100.00%' "$temporary_directory/diverged.log"; then
+	cat "$temporary_directory/diverged.log"
+	echo "mutation threshold regression: diverged base branch did not compare against merge-base" >&2
+	exit 1
+fi
+echo "mutation threshold regression: diverged base branch compared against merge-base"
