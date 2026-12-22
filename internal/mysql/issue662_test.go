@@ -246,6 +246,32 @@ func TestIssue662RelationRowMemoryMatchesMeasuredSize(t *testing.T) {
 		t.Fatalf("pool release leaked %d bytes", got)
 	}
 
+	var growStack func(depth int) byte
+	growStack = func(depth int) byte {
+		var buf [4096]byte
+		buf[0] = byte(depth)
+		if depth <= 0 {
+			return buf[0]
+		}
+		return buf[0] ^ growStack(depth-1)
+	}
+	stackMoved := freshString("stack")
+	if err := poolRes.acquireString(stackMoved); err != nil {
+		t.Fatalf("acquireString(stackMoved): %v", err)
+	}
+	_ = growStack(64)
+	if err := poolRes.acquireString(stackMoved); err != nil {
+		t.Fatalf("re-acquireString(stackMoved) after stack growth: %v", err)
+	}
+	if got := poolMgr.usage().ExecutionMemoryBytes; got != int64(len(stackMoved)) {
+		t.Fatalf("acquired string after stack growth = %d, want %d", got, len(stackMoved))
+	}
+	poolRes.releaseString(stackMoved)
+	poolRes.releaseString(stackMoved)
+	if got := poolMgr.usage().ExecutionMemoryBytes; got != 0 {
+		t.Fatalf("releaseString after stack growth leaked %d bytes", got)
+	}
+
 	sharedText := freshString("shared-payload")
 	freshProj := freshString("computed-output")
 	freshProjExpr := freshString("expr-projection-payload")
@@ -3157,6 +3183,13 @@ func TestIssue662SetOperationsNestedCachesAndDerivedTableCleanup(t *testing.T) {
 	}
 	if groupKeyReleaseBefore != 0 || groupKeyReleaseUsage.ExecutionMemoryBytes != 0 {
 		t.Fatalf("GROUP BY key release leaked bytes: before=%d after=%d", groupKeyReleaseBefore, groupKeyReleaseUsage.ExecutionMemoryBytes)
+	}
+	_, groupKeyTightUsage, groupKeyTightBefore, err := runQuery("SELECT CONCAT(pad, 'x'), COUNT(*) FROM sh WHERE id = 1 GROUP BY id, pad", 160<<10, false)
+	if !isFailureCode(err, 1114) {
+		t.Fatalf("GROUP BY live key under 160KiB error = %v, want 1114", err)
+	}
+	if groupKeyTightBefore != 0 || groupKeyTightUsage.ExecutionMemoryBytes != 0 {
+		t.Fatalf("GROUP BY live key failure leaked bytes: before=%d after=%d", groupKeyTightBefore, groupKeyTightUsage.ExecutionMemoryBytes)
 	}
 
 	bktCfg := Config{ResourceLimits: ResourceLimits{ExecutionMemoryLimitBytes: 1 << 20, AggregateExecutionMemoryLimitBytes: 1 << 20}}

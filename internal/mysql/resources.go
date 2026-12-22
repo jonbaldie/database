@@ -203,6 +203,7 @@ type statementResources struct {
 const spanBlockMaxSize = 128
 
 type stringSpan struct {
+	base  *byte
 	start uintptr
 	end   uintptr
 	count int
@@ -406,18 +407,18 @@ func (p *stringSpanPool) findCovering(start, end uintptr) (int, int) {
 	return -1, -1
 }
 
-func (p *stringSpanPool) planMerge(start, end uintptr) (spanMerge, int64) {
+func (p *stringSpanPool) planMerge(base *byte, start, end uintptr) (spanMerge, int64) {
 	blockCount := len(p.blocks)
 	startBlock := sort.Search(blockCount, func(i int) bool { return p.blocks[i].lastEnd() > start })
 	if startBlock >= blockCount {
 		return spanMerge{
 			startBlock: blockCount, endBlock: blockCount,
-			merged: stringSpan{start: start, end: end, count: 1},
+			merged: stringSpan{base: base, start: start, end: end, count: 1},
 		}, int64(end - start)
 	}
 	startIdx := sort.Search(len(p.blocks[startBlock].spans), func(i int) bool { return p.blocks[startBlock].spans[i].end > start })
 	b, i := startBlock, startIdx
-	newStart, newEnd := start, end
+	newBase, newStart, newEnd := base, start, end
 	var oldBytes int64
 	oldCount := 0
 	for b < blockCount {
@@ -425,7 +426,9 @@ func (p *stringSpanPool) planMerge(start, end uintptr) (spanMerge, int64) {
 		if span.start >= end {
 			break
 		}
-		newStart = min(newStart, span.start)
+		if span.start < newStart {
+			newBase, newStart = span.base, span.start
+		}
 		newEnd = max(newEnd, span.end)
 		oldBytes += int64(span.end - span.start)
 		oldCount += span.count
@@ -435,7 +438,7 @@ func (p *stringSpanPool) planMerge(start, end uintptr) (spanMerge, int64) {
 			i = 0
 		}
 	}
-	merged := stringSpan{start: newStart, end: newEnd, count: oldCount + 1}
+	merged := stringSpan{base: newBase, start: newStart, end: newEnd, count: oldCount + 1}
 	return spanMerge{startBlock: startBlock, startIdx: startIdx, endBlock: b, endIdx: i, merged: merged}, int64(newEnd-newStart) - oldBytes
 }
 
@@ -452,7 +455,9 @@ func spliceSpans(spans []stringSpan, lo, hi int, merged stringSpan) []stringSpan
 	}
 	spans[lo] = merged
 	copy(spans[lo+1:], spans[hi:])
-	return spans[:len(spans)-(hi-lo-1)]
+	newLen := len(spans) - (hi - lo - 1)
+	clear(spans[newLen:])
+	return spans[:newLen]
 }
 
 func (p *stringSpanPool) splitBlock(blockIndex int) {
@@ -462,6 +467,7 @@ func (p *stringSpanPool) splitBlock(blockIndex int) {
 	}
 	mid := len(spans) / 2
 	right := append([]stringSpan(nil), spans[mid:]...)
+	clear(spans[mid:])
 	p.blocks[blockIndex].spans = spans[:mid]
 	p.blocks = append(p.blocks, spanBlock{})
 	copy(p.blocks[blockIndex+2:], p.blocks[blockIndex+1:])
@@ -484,6 +490,7 @@ func (p *stringSpanPool) applyMerge(m spanMerge) {
 		p.splitBlock(m.startBlock)
 		return
 	}
+	clear(p.blocks[m.startBlock].spans[m.startIdx:])
 	p.blocks[m.startBlock].spans = append(p.blocks[m.startBlock].spans[:m.startIdx], m.merged)
 	if m.endBlock < len(p.blocks) && m.endIdx > 0 {
 		p.blocks[m.endBlock].spans = append([]stringSpan(nil), p.blocks[m.endBlock].spans[m.endIdx:]...)
@@ -509,6 +516,7 @@ func (p *stringSpanPool) release(start, end uintptr) int64 {
 	}
 	released := int64(spans[spanIndex].end - spans[spanIndex].start)
 	copy(spans[spanIndex:], spans[spanIndex+1:])
+	spans[len(spans)-1] = stringSpan{}
 	spans = spans[:len(spans)-1]
 	if len(spans) > 0 {
 		p.blocks[blockIndex].spans = spans
@@ -526,7 +534,7 @@ func tryAcquireStatementStringLocked(r *statementResources, ptr *byte, want int6
 		r.spans.blocks[blockIndex].spans[spanIndex].count++
 		return true, nil
 	}
-	merge, delta := r.spans.planMerge(start, end)
+	merge, delta := r.spans.planMerge(ptr, start, end)
 	ok, err := tryReserveStatementMemoryLocked(r, delta)
 	if err != nil || !ok {
 		return ok, err
@@ -544,7 +552,7 @@ func commitAcquireStatementStringLocked(r *statementResources, ptr *byte, want i
 	if err := r.checkLocked(); err != nil {
 		return false, err
 	}
-	merge, delta := r.spans.planMerge(start, end)
+	merge, delta := r.spans.planMerge(ptr, start, end)
 	if err := reserveStatementMemoryLocked(r, delta); err != nil {
 		return false, err
 	}
