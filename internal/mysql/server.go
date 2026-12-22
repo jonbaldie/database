@@ -34,6 +34,7 @@ import (
 // compatibility profile; MaxConnections remains the session ceiling.
 const (
 	maximumPendingConnections = 128
+	defaultHandshakeDeadline  = 10 * time.Second
 	clientLongPassword        = 1
 	clientFoundRows           = 1 << 1
 	clientLongFlag            = 1 << 2
@@ -133,6 +134,7 @@ type ResourceLimits struct {
 type Server struct {
 	Listener            net.Listener
 	config              Config
+	handshakeDeadline   time.Duration
 	connections         *connectionRegistry
 	auth                authenticator
 	locks               *lockManager
@@ -204,7 +206,7 @@ func NewWithConfig(address string, config Config) (*Server, error) {
 		config.Catalog.SetPublishValidator(validateConstraintDefinition)
 	}
 	return &Server{
-		Listener: listener, config: config, connections: registry, auth: auth, locks: newLockManager(config.LockWaitTimeout),
+		Listener: listener, config: config, handshakeDeadline: defaultHandshakeDeadline, connections: registry, auth: auth, locks: newLockManager(config.LockWaitTimeout),
 		resources: resources, explanations: newActiveExplanationRegistry(), Diagnostics: ResourceDiagnostics{manager: resources},
 		shutdown: make(chan struct{}),
 	}, nil
@@ -286,11 +288,12 @@ func (s *Server) Serve() {
 		if err != nil {
 			return
 		}
+		deadline := time.Now().Add(s.handshakeDeadline)
 		if !s.connections.register(connection) {
 			_ = connection.Close()
 			continue
 		}
-		go newConversation(s, connection).serve()
+		go newConversation(s, connection, deadline).serve()
 	}
 }
 

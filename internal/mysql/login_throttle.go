@@ -75,9 +75,9 @@ func (t *loginThrottle) delayFor(failures int) time.Duration {
 // reservation never extends more than one maximum delay into the future,
 // so a burst of parallel attempts cannot push a later attempt's wait
 // beyond the maximum delay.
-func (t *loginThrottle) wait(username string) {
+func (t *loginThrottle) wait(username string) time.Duration {
 	if t == nil {
-		return
+		return 0
 	}
 	t.mu.Lock()
 	now := t.now()
@@ -90,7 +90,7 @@ func (t *loginThrottle) wait(username string) {
 		// maximum delay, exactly as a heavily failed account would.
 		t.mu.Unlock()
 		t.sleep(t.maxDelay)
-		return
+		return t.maxDelay
 	}
 	release := maxTime(now, t.nextAllowed[username]).Add(t.delayFor(t.failures[username]))
 	if release.After(now.Add(t.maxDelay)) {
@@ -102,7 +102,9 @@ func (t *loginThrottle) wait(username string) {
 	t.mu.Unlock()
 	if delay := release.Sub(now); delay > 0 {
 		t.sleep(delay)
+		return delay
 	}
+	return 0
 }
 
 // atCapacityLocked reports whether username is untracked and the table is

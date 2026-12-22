@@ -454,7 +454,40 @@ func TestLoginThrottleSuccessClearsAllState(t *testing.T) {
 
 func TestLoginThrottleNilReceiverIsNoOp(t *testing.T) {
 	var throttle *loginThrottle
-	throttle.wait("admin")
+	if got := throttle.wait("admin"); got != 0 {
+		t.Fatalf("nil throttle wait returned %v, want 0", got)
+	}
 	throttle.recordFailure("admin")
 	throttle.recordSuccess("admin")
+}
+
+func TestLoginThrottleWaitReturnsSleptDuration(t *testing.T) {
+	throttle := newLoginThrottle()
+	frozen := time.Unix(1000, 0)
+	throttle.now = func() time.Time { return frozen }
+	var slept []time.Duration
+	throttle.sleep = func(d time.Duration) { slept = append(slept, d) }
+	throttle.maxTracked = 1
+
+	if got := throttle.wait("fresh"); got != 0 {
+		t.Fatalf("fresh wait returned %v, want 0", got)
+	}
+	if len(slept) != 0 {
+		t.Fatalf("fresh wait slept %v, want no sleep", slept)
+	}
+
+	throttle.recordFailure("admin")
+	if got := throttle.wait("admin"); got != loginThrottleBaseDelay {
+		t.Fatalf("throttled wait returned %v, want %v", got, loginThrottleBaseDelay)
+	}
+	if len(slept) != 1 || slept[0] != loginThrottleBaseDelay {
+		t.Fatalf("throttled wait slept %v, want [%v]", slept, loginThrottleBaseDelay)
+	}
+
+	if got := throttle.wait("stranger"); got != loginThrottleMaxDelay {
+		t.Fatalf("at-capacity wait returned %v, want %v", got, loginThrottleMaxDelay)
+	}
+	if len(slept) != 2 || slept[1] != loginThrottleMaxDelay {
+		t.Fatalf("at-capacity wait slept %v, want second sleep %v", slept, loginThrottleMaxDelay)
+	}
 }

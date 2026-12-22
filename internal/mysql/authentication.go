@@ -6,7 +6,17 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"time"
 )
+
+const maxPreAuthPacketBytes int64 = 128 * 1024
+
+func preAuthPacketLimit(maxAllowed int64) int64 {
+	if maxAllowed <= 0 || maxAllowed > maxPreAuthPacketBytes {
+		return maxPreAuthPacketBytes
+	}
+	return maxAllowed
+}
 
 type handshakeResponse struct {
 	accountName string
@@ -24,12 +34,18 @@ type authenticationExchange struct {
 }
 
 func (a authenticator) authenticate(connection net.Conn, nonce []byte) (authenticationResult, error) {
+	return a.authenticateWithDeadline(connection, nonce, time.Time{})
+}
+
+func (a authenticator) authenticateWithDeadline(connection net.Conn, nonce []byte, deadline time.Time) (authenticationResult, error) {
 	exchange := authenticationExchange{authenticator: a, connection: connection, nextSequence: 2}
 	response, err := exchange.handshakeResponse()
 	if err != nil {
 		return exchange.failure(err)
 	}
-	a.throttle.wait(response.accountName)
+	if err := exchange.throttleWait(response.accountName, deadline); err != nil {
+		return exchange.failure(err)
+	}
 	passwordHash, err := a.validate(response, nonce)
 	if err != nil {
 		if isAccessDenied(err) {
@@ -52,6 +68,14 @@ func (a authenticator) authenticate(connection net.Conn, nonce []byte) (authenti
 	return exchange.success(response), nil
 }
 
+func (e *authenticationExchange) throttleWait(accountName string, deadline time.Time) error {
+	waited := e.authenticator.throttle.wait(accountName)
+	if waited > 0 && !deadline.IsZero() {
+		return e.connection.SetDeadline(deadline.Add(waited))
+	}
+	return nil
+}
+
 func (e *authenticationExchange) handshakeResponse() (handshakeResponse, error) {
 	payload, err := e.readInitialResponse()
 	if err != nil {
@@ -60,12 +84,20 @@ func (e *authenticationExchange) handshakeResponse() (handshakeResponse, error) 
 	return parseHandshakeResponse(payload, e.authenticator.tlsConfig != nil)
 }
 
-func (e *authenticationExchange) readInitialResponse() ([]byte, error) {
-	sequence, payload, err := readPacket(e.connection, e.authenticator.config.MaxAllowedPacket)
+func (e *authenticationExchange) readPacket() ([]byte, error) {
+	sequence, payload, err := readPreAuthPacket(e.connection, preAuthPacketLimit(e.authenticator.config.MaxAllowedPacket))
 	if err != nil {
 		return nil, err
 	}
 	e.nextSequence = sequence + 1
+	return payload, nil
+}
+
+func (e *authenticationExchange) readInitialResponse() ([]byte, error) {
+	payload, err := e.readPacket()
+	if err != nil {
+		return nil, err
+	}
 	if !isTLSRequest(payload) {
 		return payload, nil
 	}
@@ -85,12 +117,7 @@ func (e *authenticationExchange) upgradeTLS() ([]byte, error) {
 		return nil, err
 	}
 	e.connection, e.secure, e.nextSequence = connection, true, 3
-	sequence, payload, err := readPacket(e.connection, e.authenticator.config.MaxAllowedPacket)
-	if err != nil {
-		return nil, err
-	}
-	e.nextSequence = sequence + 1
-	return payload, nil
+	return e.readPacket()
 }
 
 func parseHandshakeResponse(payload []byte, tlsEnabled bool) (handshakeResponse, error) {
@@ -202,11 +229,10 @@ func (e *authenticationExchange) fullPassword(nonce []byte) ([]byte, error) {
 		return nil, err
 	}
 	e.nextSequence++
-	sequence, response, err := readPacket(e.connection, e.authenticator.config.MaxAllowedPacket)
+	response, err := e.readPacket()
 	if err != nil {
 		return nil, err
 	}
-	e.nextSequence = sequence + 1
 	if e.secure {
 		return trimPassword(response), nil
 	}
@@ -221,11 +247,10 @@ func (e *authenticationExchange) rsaPassword(response, nonce []byte) ([]byte, er
 		return nil, err
 	}
 	e.nextSequence++
-	sequence, encrypted, err := readPacket(e.connection, e.authenticator.config.MaxAllowedPacket)
+	encrypted, err := e.readPacket()
 	if err != nil {
 		return nil, err
 	}
-	e.nextSequence = sequence + 1
 	password, err := decryptPassword(e.authenticator.rsaKey, encrypted, nonce)
 	if err != nil {
 		return nil, sqlFailure{1045, "28000", "access denied"}

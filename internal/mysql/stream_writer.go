@@ -1,6 +1,7 @@
 package mysql
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -343,14 +344,22 @@ func everyColumnFits(metadata []columnMetadata, maximum int64) bool {
 }
 
 func readPacket(r io.Reader, maximum int64) (byte, []byte, error) {
+	return readFramedPacket(r, maximum, true)
+}
+
+func readPreAuthPacket(r io.Reader, maximum int64) (byte, []byte, error) {
+	return readFramedPacket(r, maximum, false)
+}
+
+func readFramedPacket(r io.Reader, maximum int64, discardOversized bool) (byte, []byte, error) {
 	if maximum <= 0 {
 		return 0, nil, errors.New("packet maximum must be positive")
 	}
-	var payload []byte
+	var payload bytes.Buffer
 	var sequence, expected byte
+	var header [4]byte
 	for frame := 0; ; frame++ {
-		header := make([]byte, 4)
-		if _, err := io.ReadFull(r, header); err != nil {
+		if _, err := io.ReadFull(r, header[:]); err != nil {
 			return 0, nil, err
 		}
 		if frame == 0 {
@@ -361,19 +370,32 @@ func readPacket(r io.Reader, maximum int64) (byte, []byte, error) {
 		sequence = header[3]
 		expected++
 		length := int(header[0]) | int(header[1])<<8 | int(header[2])<<16
-		if int64(len(payload))+int64(length) > maximum {
-			sequence, err := discardPacket(r, sequence, length)
+		if int64(payload.Len())+int64(length) > maximum {
+			sequence, err := finishOversizedPacket(r, sequence, length, discardOversized)
 			return sequence, nil, err
 		}
-		start := len(payload)
-		payload = append(payload, make([]byte, length)...)
-		if _, err := io.ReadFull(r, payload[start:]); err != nil {
+		if err := readFrameBody(&payload, r, int64(length)); err != nil {
 			return 0, nil, err
 		}
 		if length < maximumPacketFrame {
-			return sequence, payload, nil
+			return sequence, payload.Bytes(), nil
 		}
 	}
+}
+
+func readFrameBody(dst *bytes.Buffer, r io.Reader, length int64) error {
+	n, err := io.CopyN(dst, r, length)
+	if n > 0 && errors.Is(err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+	return err
+}
+
+func finishOversizedPacket(r io.Reader, sequence byte, length int, discard bool) (byte, error) {
+	if !discard {
+		return sequence, errPacketTooLarge
+	}
+	return discardPacket(r, sequence, length)
 }
 
 // discardPacket consumes the rest of an oversized packet so that the error reply
