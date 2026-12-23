@@ -3196,21 +3196,22 @@ func TestIssue662SetOperationsNestedCachesAndDerivedTableCleanup(t *testing.T) {
 		"CREATE TABLE set_l (v INT NULL)",
 		"CREATE TABLE set_r (v INT NULL)",
 		"INSERT INTO set_l VALUES (1), (1), (2), (NULL), (NULL)",
-		"INSERT INTO set_r VALUES (1), (NULL)",
+		"INSERT INTO set_r VALUES (1), (1), (NULL)",
 	)
 	intersectAllRows, _, intersectAllBefore, err := runQuery("SELECT v FROM set_l INTERSECT ALL SELECT v FROM set_r ORDER BY v", 1<<20, false)
-	wantIntersectAll := [][]string{{"NULL"}, {"1"}}
+	wantIntersectAll := [][]string{{"NULL"}, {"1"}, {"1"}}
 	if err != nil || !reflect.DeepEqual(intersectAllRows, wantIntersectAll) || intersectAllBefore != 0 {
 		t.Fatalf("INTERSECT ALL = (%#v, %v, leaked=%d), want %#v", intersectAllRows, err, intersectAllBefore, wantIntersectAll)
 	}
 	exceptAllRows, _, exceptAllBefore, err := runQuery("SELECT v FROM set_l EXCEPT ALL SELECT v FROM set_r ORDER BY v", 1<<20, false)
-	wantExceptAll := [][]string{{"NULL"}, {"1"}, {"2"}}
+	wantExceptAll := [][]string{{"NULL"}, {"2"}}
 	if err != nil || !reflect.DeepEqual(exceptAllRows, wantExceptAll) || exceptAllBefore != 0 {
 		t.Fatalf("EXCEPT ALL = (%#v, %v, leaked=%d), want %#v", exceptAllRows, err, exceptAllBefore, wantExceptAll)
 	}
 	intersectDistinctRows, _, intersectDistinctBefore, err := runQuery("SELECT v FROM set_l INTERSECT SELECT v FROM set_r ORDER BY v", 1<<20, false)
-	if err != nil || !reflect.DeepEqual(intersectDistinctRows, wantIntersectAll) || intersectDistinctBefore != 0 {
-		t.Fatalf("INTERSECT DISTINCT = (%#v, %v, leaked=%d), want %#v", intersectDistinctRows, err, intersectDistinctBefore, wantIntersectAll)
+	wantIntersectDistinct := [][]string{{"NULL"}, {"1"}}
+	if err != nil || !reflect.DeepEqual(intersectDistinctRows, wantIntersectDistinct) || intersectDistinctBefore != 0 {
+		t.Fatalf("INTERSECT DISTINCT = (%#v, %v, leaked=%d), want %#v", intersectDistinctRows, err, intersectDistinctBefore, wantIntersectDistinct)
 	}
 	exceptDistinctRows, _, exceptDistinctBefore, err := runQuery("SELECT v FROM set_l EXCEPT SELECT v FROM set_r ORDER BY v", 1<<20, false)
 	wantExceptDistinct := [][]string{{"2"}}

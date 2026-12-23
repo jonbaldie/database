@@ -12,10 +12,7 @@ func (frame windowFrameRange) empty() bool {
 }
 
 func (p *relationalSelectPlan) windowPartitionValues(rows []relationalResultRow, partition []int, function relationalWindowFunction) ([]exprValue, error) {
-	values, release, err := p.windowPartitionValuesTracked(rows, partition, function, nil)
-	if release != nil {
-		release()
-	}
+	values, _, err := p.windowPartitionValuesTracked(rows, partition, function, nil)
 	return values, err
 }
 
@@ -187,7 +184,7 @@ func repeatedWindowFrameRange(length int, frame windowFrameRange) []windowFrameR
 }
 
 func (p *relationalSelectPlan) peerWindowFrameRanges(rows []relationalResultRow, partition []int, spec relationalWindowSpec, frame relationalWindowFrame, tracker *windowMemoryTracker) ([]windowFrameRange, error) {
-	releasePeers, err := tracker.reserveTempBytes(2 * int64(len(partition)) * int64(unsafe.Sizeof(0)))
+	releasePeers, err := tracker.reserveTempBytes(2 * int64(len(partition)) * int64(hashBucketIndexBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -236,7 +233,7 @@ func (p *relationalSelectPlan) windowPeerBounds(rows []relationalResultRow, part
 func (p *relationalSelectPlan) numericRangeFrameRanges(rows []relationalResultRow, partition []int, order relationalWindowOrder, frame relationalWindowFrame, tracker *windowMemoryTracker) ([]windowFrameRange, error) {
 	rangeTracker := &windowMemoryTracker{resources: trackerResources(tracker)}
 	defer rangeTracker.release()
-	tempBytes := int64(len(partition))*int64(exprValueBytes) + 2*int64(len(partition))*int64(unsafe.Sizeof(0))
+	tempBytes := int64(len(partition))*int64(exprValueBytes) + 2*int64(len(partition))*int64(hashBucketIndexBytes)
 	if err := rangeTracker.reserveBytes(tempBytes); err != nil {
 		return nil, err
 	}

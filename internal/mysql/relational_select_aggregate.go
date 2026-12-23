@@ -2129,10 +2129,7 @@ func (t *windowMemoryTracker) reserveStrings(values []string) error {
 }
 
 func (t *windowMemoryTracker) reserveValue(value exprValue) error {
-	if t == nil || len(value.s) == 0 {
-		return nil
-	}
-	return t.reserveStrings([]string{value.s})
+	return t.reserveString(value.s)
 }
 
 func (t *windowMemoryTracker) reserveString(value string) error {
@@ -2350,10 +2347,7 @@ func (p *relationalSelectPlan) projectionWindowValues(rows []relationalResultRow
 }
 
 func (p *relationalSelectPlan) windowFunctionValues(rows []relationalResultRow, function relationalWindowFunction, cache map[string][][]int) ([]exprValue, error) {
-	values, release, err := p.windowFunctionValuesTracked(rows, function, cache, nil, nil)
-	if release != nil {
-		release()
-	}
+	values, _, err := p.windowFunctionValuesTracked(rows, function, cache, nil, nil)
 	return values, err
 }
 
@@ -2485,7 +2479,7 @@ func appendWindowPartitionRow(resources *statementResources, cacheTracker *windo
 	}
 	prevCap := cap((*partitions)[partition])
 	(*partitions)[partition] = append((*partitions)[partition], rowIndex)
-	return cacheTracker.reserveBytes(int64(cap((*partitions)[partition])-prevCap) * int64(unsafe.Sizeof(0)))
+	return cacheTracker.reserveBytes(int64(cap((*partitions)[partition])-prevCap) * int64(hashBucketIndexBytes))
 }
 
 func (p *relationalSelectPlan) windowPartitionKey(row relationalResultRow, spec relationalWindowSpec) (string, error) {

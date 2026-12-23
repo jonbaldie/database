@@ -135,14 +135,14 @@ func tryBufferSpillRow(s *relationalSpillSorter, row relationalResultRow) (bool,
 	growth := max(int64(0), wantSpare-s.spareMemory)
 	if growth > 0 {
 		ok, err := tryReserveStatementMemory(resources, growth)
-		if err != nil || !ok {
-			return ok, err
+		if !ok {
+			return false, err
 		}
 	}
 	header, reserved, err := tryAcquireRetainedResult(resources, row)
-	if err != nil || !reserved {
+	if !reserved {
 		releaseStatementMemory(resources, growth)
-		return reserved, err
+		return false, err
 	}
 	if shrink := s.spareMemory - wantSpare; shrink > 0 {
 		releaseStatementMemory(resources, shrink)

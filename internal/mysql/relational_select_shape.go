@@ -718,7 +718,7 @@ func appendDistinctBucket(resources *statementResources, reserved *int64, bucket
 	bucket, found := buckets[hash]
 	prevCap := cap(bucket)
 	bucket = append(bucket, rowIndex)
-	delta := bucketSliceDeltaBytes(found, prevCap, cap(bucket), unsafe.Sizeof(uint64(0)), unsafe.Sizeof([]int{}), unsafe.Sizeof(0))
+	delta := bucketSliceDeltaBytes(found, prevCap, cap(bucket), uint64HeaderBytes, unsafe.Sizeof([]int{}), uintptr(hashBucketIndexBytes))
 	if err := reserveStatementMemory(resources, delta); err != nil {
 		return err
 	}
@@ -738,7 +738,6 @@ func bucketContainsDistinctRow(rows []relationalResultRow, bucket []int, candida
 
 func distinctRowHash(row relationalResultRow, projections []relationalProjection, columns []relationColumn) uint64 {
 	hasher := fnv.New64a()
-	var lengthBuf [20]byte
 	for index, value := range row.values {
 		if row.nulls[index] {
 			_, _ = hasher.Write([]byte{'N', ';'})
@@ -746,7 +745,7 @@ func distinctRowHash(row relationalResultRow, projections []relationalProjection
 		}
 		key := distinctValueKey(row, index, value, projections, columns)
 		_, _ = hasher.Write([]byte{'V'})
-		_, _ = hasher.Write(strconv.AppendInt(lengthBuf[:0], int64(len(key)), 10))
+		_, _ = hasher.Write([]byte(strconv.Itoa(len(key))))
 		_, _ = hasher.Write([]byte{':'})
 		_, _ = hasher.Write([]byte(key))
 		_, _ = hasher.Write([]byte{';'})

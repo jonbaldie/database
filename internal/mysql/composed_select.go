@@ -1197,7 +1197,9 @@ func parseAndMaterializeCTEs(context *composedQueryContext, query string, _ *out
 	if strings.HasPrefix(strings.ToLower(query), "with recursive ") {
 		return nil, "", sqlFailure{1235, "42000", "recursive CTEs are not supported in v0.1"}
 	}
-	local := &composedQueryContext{executor: context.executor, ctes: cloneComposedRelations(context.ctes), runtimeKeys: context.runtimeKeys, runtimePrefix: context.runtimePrefix, runtimeNext: context.runtimeNext, depth: context.depth, planning: context.planning, rendering: context.rendering, strictScope: context.strictScope, scope: context.scope}
+	localCopy := *context
+	localCopy.ctes = cloneComposedRelations(context.ctes)
+	local := &localCopy
 	localNames := make(map[string]bool)
 	rest := strings.TrimSpace(query[len("WITH "):])
 	for {
@@ -2012,7 +2014,7 @@ func (idx *setRowIndex) appendEntry(hash uint64, entry setRowBucketEntry) error 
 	bucket, found := idx.buckets[hash]
 	prevCap := cap(bucket)
 	bucket = append(bucket, entry)
-	delta := bucketSliceDeltaBytes(found, prevCap, cap(bucket), unsafe.Sizeof(uint64(0)), unsafe.Sizeof([]setRowBucketEntry{}), unsafe.Sizeof(setRowBucketEntry{}))
+	delta := bucketSliceDeltaBytes(found, prevCap, cap(bucket), uint64HeaderBytes, unsafe.Sizeof([]setRowBucketEntry{}), unsafe.Sizeof(setRowBucketEntry{}))
 	if err := reserveStatementMemory(idx.resources, delta); err != nil {
 		return err
 	}
@@ -2041,14 +2043,13 @@ func rowNullsAt(nulls [][]bool, index int) []bool {
 
 func setRowHash(row []string, nulls []bool, metadata []columnMetadata) uint64 {
 	hasher := fnv.New64a()
-	var lengthBuf [20]byte
 	for index, value := range row {
 		if index < len(nulls) && nulls[index] {
 			_, _ = hasher.Write([]byte{'N', ';'})
 			continue
 		}
 		key := setComparisonKey(value, metadata[index])
-		_, _ = hasher.Write(strconv.AppendInt(lengthBuf[:0], int64(len(key)), 10))
+		_, _ = hasher.Write([]byte(strconv.Itoa(len(key))))
 		_, _ = hasher.Write([]byte{':'})
 		_, _ = hasher.Write([]byte(key))
 		_, _ = hasher.Write([]byte{';'})
@@ -2087,7 +2088,7 @@ func appendDistinctResultRows(builder *setResultBuilder, source *queryResult, me
 		if err := builder.appendRow(normalized, nulls); err != nil {
 			return err
 		}
-		if err := seen.appendEntry(hash, setRowBucketEntry{rowIndex: len(builder.rows) - 1, count: 1}); err != nil {
+		if err := seen.appendEntry(hash, setRowBucketEntry{rowIndex: len(builder.rows) - 1}); err != nil {
 			return err
 		}
 	}
@@ -2157,7 +2158,7 @@ func selectSetRows(builder *setResultBuilder, left, right *queryResult, metadata
 			return err
 		}
 		if !all {
-			if err := emitted.appendEntry(hash, setRowBucketEntry{rowIndex: index, count: 1}); err != nil {
+			if err := emitted.appendEntry(hash, setRowBucketEntry{rowIndex: index}); err != nil {
 				return err
 			}
 		}

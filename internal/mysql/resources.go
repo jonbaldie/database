@@ -358,10 +358,6 @@ func (r *statementResources) acquireString(s string) error {
 	return err
 }
 
-func (r *statementResources) tryAcquireString(s string) (bool, error) {
-	return acquireStatementStringMode(r, s, false)
-}
-
 func (r *statementResources) releaseString(s string) {
 	releaseStatementString(r, s)
 }
@@ -536,8 +532,8 @@ func tryAcquireStatementStringLocked(r *statementResources, ptr *byte, want int6
 	}
 	merge, delta := r.spans.planMerge(ptr, start, end)
 	ok, err := tryReserveStatementMemoryLocked(r, delta)
-	if err != nil || !ok {
-		return ok, err
+	if !ok {
+		return false, err
 	}
 	r.spans.applyMerge(merge)
 	return true, nil
@@ -581,9 +577,9 @@ func releaseStatementString(r *statementResources, s string) {
 func acquireStatementStringsMode(r *statementResources, values []string, allowSpill bool) (bool, error) {
 	for i, s := range values {
 		ok, err := acquireStatementStringMode(r, s, allowSpill)
-		if err != nil || !ok {
+		if !ok {
 			releaseStatementStrings(r, values[:i])
-			return ok, err
+			return false, err
 		}
 	}
 	return true, nil
@@ -598,9 +594,9 @@ func releaseStatementStrings(r *statementResources, values []string) {
 func acquireStatementExprStringsMode(r *statementResources, values []exprValue, allowSpill bool) (bool, error) {
 	for i, v := range values {
 		ok, err := acquireStatementStringMode(r, v.s, allowSpill)
-		if err != nil || !ok {
+		if !ok {
 			releaseStatementExprStrings(r, values[:i])
-			return ok, err
+			return false, err
 		}
 	}
 	return true, nil
@@ -614,11 +610,11 @@ func releaseStatementExprStrings(r *statementResources, values []exprValue) {
 
 func acquireStringSlices(r *statementResources, slices [][]string, allowSpill bool) (bool, error) {
 	for i, slice := range slices {
-		if ok, err := acquireStatementStringsMode(r, slice, allowSpill); err != nil || !ok {
+		if ok, err := acquireStatementStringsMode(r, slice, allowSpill); !ok {
 			for j := 0; j < i; j++ {
 				releaseStatementStrings(r, slices[j])
 			}
-			return ok, err
+			return false, err
 		}
 	}
 	return true, nil
@@ -626,11 +622,11 @@ func acquireStringSlices(r *statementResources, slices [][]string, allowSpill bo
 
 func acquireExprSlices(r *statementResources, slices [][]exprValue, allowSpill bool) (bool, error) {
 	for i, slice := range slices {
-		if ok, err := acquireStatementExprStringsMode(r, slice, allowSpill); err != nil || !ok {
+		if ok, err := acquireStatementExprStringsMode(r, slice, allowSpill); !ok {
 			for j := 0; j < i; j++ {
 				releaseStatementExprStrings(r, slices[j])
 			}
-			return ok, err
+			return false, err
 		}
 	}
 	return true, nil
@@ -642,15 +638,15 @@ func acquireResultStringsMode(r *statementResources, result relationalResultRow,
 		lockKeys = lockKeys[:len(lockKeys)-1]
 	}
 	stringSlices := [3][]string{result.source.values, lockKeys, result.values}
-	if ok, err := acquireStringSlices(r, stringSlices[:], allowSpill); err != nil || !ok {
-		return ok, err
+	if ok, err := acquireStringSlices(r, stringSlices[:], allowSpill); !ok {
+		return false, err
 	}
 	exprSlices := [2][]exprValue{result.projections, result.orders}
-	if ok, err := acquireExprSlices(r, exprSlices[:], allowSpill); err != nil || !ok {
+	if ok, err := acquireExprSlices(r, exprSlices[:], allowSpill); !ok {
 		for _, s := range stringSlices {
 			releaseStatementStrings(r, s)
 		}
-		return ok, err
+		return false, err
 	}
 	return true, nil
 }
@@ -797,13 +793,13 @@ func tryAcquireRetainedResult(r *statementResources, result relationalResultRow)
 	claimed, skipLastLock := pendingRowPreview(r, result.source)
 	delta := header - claimed
 	ok, err := tryReserveStatementMemory(r, delta)
-	if err != nil || !ok {
-		return 0, ok, err
+	if !ok {
+		return 0, false, err
 	}
 	ok, err = acquireResultStringsMode(r, result, skipLastLock, false)
-	if err != nil || !ok {
+	if !ok {
 		releaseStatementMemory(r, delta)
-		return 0, ok, err
+		return 0, false, err
 	}
 	return header + pendingRowCommit(r, result.source), true, nil
 }
@@ -1075,14 +1071,7 @@ func (s *session) reserveDeliveredRow(values []string, nulls []bool) (func(), er
 	if s == nil || s.resources == nil {
 		return func() {}, nil
 	}
-	release, err := acquireQueryResultMemory(s.resources, [][]string{values}, [][]bool{nulls})
-	if err != nil {
-		return nil, err
-	}
-	if release == nil {
-		return func() {}, nil
-	}
-	return release, nil
+	return acquireQueryResultMemory(s.resources, [][]string{values}, [][]bool{nulls})
 }
 
 func (s *session) resourceSnapshot() resourceStateSnapshot {

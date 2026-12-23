@@ -1291,6 +1291,7 @@ const (
 	exprValueBytes            = int(unsafe.Sizeof(exprValue{}))
 	hashBucketEntryOverhead   = relationStringHeaderBytes + int(unsafe.Sizeof([]int(nil)))
 	hashBucketIndexBytes      = int(unsafe.Sizeof(int(0)))
+	uint64HeaderBytes         = unsafe.Sizeof(uint64(0))
 )
 
 func appendRightHashBucket(buckets map[string][]int, key string, index int, resources *statementResources) (int, error) {
