@@ -22,7 +22,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	executable = filepath.Join(directory, "database")
-	build := exec.Command("go", "build", "-o", executable, "../../cmd/database")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", executable, "../../cmd/database")
 	build.Stdout, build.Stderr = os.Stderr, os.Stderr
 	code := 1
 	if err := build.Run(); err != nil {

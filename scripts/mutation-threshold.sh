@@ -18,11 +18,12 @@ if [[ -z "$base" ]]; then
 	exit 1
 fi
 git rev-parse --verify "$base^{commit}" >/dev/null
+merge_base="$(git merge-base "$base" HEAD)"
 
 temporary_directory="$(mktemp -d)"
 trap 'rm -rf "$temporary_directory"' EXIT
 paths="$temporary_directory/paths"
-git diff --no-renames --name-only -z "$base"...HEAD -- > "$paths"
+git diff --no-renames --name-only -z "$merge_base" HEAD -- > "$paths"
 git diff --no-renames --cached --name-only -z -- >> "$paths"
 git diff --no-renames --name-only -z -- >> "$paths"
 LC_ALL=C sort -zu "$paths" > "$paths.sorted"
@@ -56,7 +57,14 @@ minimum="$(awk -v threshold="$threshold" 'BEGIN {
 	print threshold * 100
 }')" || { echo "mutation threshold: MUTATION_THRESHOLD must be between 0 and 1" >&2; exit 1; }
 
-export GOCACHE="${GOCACHE:-$temporary_directory/cache}"
+if [[ -z "${GOCACHE:-}" ]]; then
+	default_gocache="$(go env GOCACHE 2>/dev/null || true)"
+	if [[ -n "$default_gocache" && "$default_gocache" != "off" ]]; then
+		export GOCACHE="$default_gocache"
+	else
+		export GOCACHE="$temporary_directory/cache"
+	fi
+fi
 # Include code without tests. Keep existing reports intact.
 printf 'skip_without_test: false\njson_output: false\n' > "$temporary_directory/config.yml"
 
@@ -66,8 +74,9 @@ mutago \
 	--exec-timeout 10 \
 	--timeout-coefficient 2 \
 	--coverage \
+	--per-test \
 	--git-diff-lines \
-	--git-diff-base "$base" \
+	--git-diff-base "$merge_base" \
 	--ignore-msi-with-no-mutations \
 	--min-msi "$minimum" \
 	--min-covered-msi "$minimum" \

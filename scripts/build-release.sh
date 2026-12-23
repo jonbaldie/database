@@ -34,7 +34,7 @@ build_native() {
   arch=$2
   artifact="$DIST_DIR/database-$VERSION-$os-$arch"
   echo "building $artifact"
-  CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" "$GO" build -trimpath -buildvcs=false -ldflags "$LDFLAGS" -o "$artifact" "$ROOT/cmd/database"
+  CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" "$GO" build -trimpath -buildvcs=false -ldflags "$LDFLAGS" -o "$artifact" -- "$ROOT/cmd/database"
   chmod 0755 "$artifact"
 }
 

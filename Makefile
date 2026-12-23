@@ -11,7 +11,7 @@ GOVULNCHECK_VERSION := v1.1.4
 GOVULNCHECK_MODULE := golang.org/x/vuln/cmd/govulncheck
 GOCYCLO_VERSION := v0.6.0
 INEFFASSIGN_VERSION := v0.2.0
-MESSGO_PATHS = $(shell $(GO) list -f '{{.Dir}}' ./... | tr '\n' ',' | sed 's/,$$//')
+MESSGO_PATHS = $(shell $(GO) list -buildvcs=false -f '{{.Dir}}' ./... | tr '\n' ',' | sed 's/,$$//')
 
 .PHONY: build test vet fmt-check validate-query-explanation quality messgo vulncheck goreportcard mutation mutation-lines performance release release-smoke
 
