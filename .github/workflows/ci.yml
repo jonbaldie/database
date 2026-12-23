@@ -38,7 +38,9 @@ jobs:
           key: go-${{ runner.os }}-${{ runner.arch }}-${{ matrix.check }}-${{ hashFiles('go.mod', 'go.sum', 'Makefile') }}-${{ hashFiles('**/*.go') }}
           restore-keys: go-${{ runner.os }}-${{ runner.arch }}-${{ matrix.check }}-${{ hashFiles('go.mod', 'go.sum', 'Makefile') }}-
       - if: matrix.check == 'lint'
-        run: make fmt-check messgo
+        run: |
+          make fmt-check messgo
+          go test -buildvcs=false -count=1 ./test/qualitygate -run '^TestGoBuildInvocationsDisableVCSStamping$'
       - if: matrix.check == 'typecheck'
         run: make vet
       - if: matrix.check == 'build'

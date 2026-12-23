@@ -32,8 +32,10 @@ limit Go to two runtime processors and two concurrent package jobs:
 
 ```bash
 GOMAXPROCS=2 GOFLAGS='-p=2' make quality
-GOMAXPROCS=2 GOFLAGS='-p=2' make mutation
+GOMAXPROCS=2 GOFLAGS='-p=2' make mutation-lines
 ```
+
+Use `make mutation-lines` when only production Go files change. Use `make mutation` when `Makefile`, `go.mod`, `go.sum`, `.github/workflows/ci.yml`, `scripts/ci/`, `scripts/mutation-threshold.sh`, `scripts/test-mutation-threshold.sh`, or `testdata/mutation-threshold/` change (matching `scripts/ci/mutation.py`). Do not rerun the full local mutation suite after an already-passing run if no production lines changed; let CI run the authoritative PR gate.
 
 Run only one fuzz campaign at a time. Name one package and one fuzz target,
 and limit the campaign to 30 seconds. For example:
@@ -48,6 +50,22 @@ not start fuzz campaigns. Do not call these ordinary test runs fuzz campaigns.
 ### Cleanup / litterbug rule
 
 Before stopping or handing off, delete disposable artifacts created by your work (temporary test directories, binaries, logs, and generated reports); do not move them to Trash. Never remove pre-existing or unowned files, dirty worktrees, or shared caches without explicit approval. Report every remaining generated artifact over 100 MB with its path and size.
+
+### Rule enforcement table
+
+| Rule | Enforcer |
+| --- | --- |
+| Go formatting (`gofmt`) | `make fmt-check` and CI `lint` |
+| No `messgo` codesize or design violations in production Go | `make messgo`, CI `lint`, and `test/qualitygate/messgo_test.go` |
+| Static analysis (`go vet`) | `make vet` and CI `typecheck` |
+| Race-free unit, blackbox, and qualitygate tests | `make test` and CI `tests` (`scripts/ci/affected.py`) |
+| Go Report Card grade A+ (> 90%) | `make goreportcard` and CI `Enforce A+ grade` |
+| Zero known Go vulnerabilities | `make vulncheck` and CI `govulncheck` |
+| Changed production lines meet 80% MSI and covered MSI with pinned `mutago`, `--per-test`, warm `GOCACHE`, and merge-base diff | `make mutation-lines`, `make mutation`, `scripts/test-mutation-threshold.sh`, and CI `mutation` (`scripts/ci/mutation.py`) |
+| Go `exec.Command`/`exec.CommandContext`, Python AST `go build`/`go list` calls, and pinned build/list commands in `Makefile`, Dockerfiles, and `scripts/*.sh` disable VCS stamping (`-buildvcs=false`) so git worktrees succeed | `test/qualitygate/buildvcs_test.go` (`TestGoBuildInvocationsDisableVCSStamping`) in `make quality` and CI `lint` on every PR |
+| Every Issue #1 conformance story maps to a real test or file | `test/qualitygate/conformance_evidence_test.go` |
+| Limit local Go verification to `GOMAXPROCS=2 GOFLAGS='-p=2'` and 30-second single-target fuzz campaigns | Judgment call (shared host capacity) |
+| Delete disposable local artifacts before handoff | Judgment call (review before finish) |
 
 ## Cursor Cloud specific instructions
 

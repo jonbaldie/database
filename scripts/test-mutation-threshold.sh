@@ -77,7 +77,30 @@ echo "mutation threshold regression: no-test project was rejected"
 cat > positive_test.go <<'EOF'
 package mutationprobe
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
+
+func recordTestRun(t *testing.T, envKey string) {
+	t.Helper()
+	path := os.Getenv(envKey)
+	if path == "" {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString("run\n"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnrelatedDoesNotRunPerMutant(t *testing.T) {
+	recordTestRun(t, "UNRELATED_RUNS_FILE")
+}
 
 func TestIsPositiveBoundaries(t *testing.T) {
 	for _, test := range []struct {
@@ -98,9 +121,10 @@ func TestIsPositiveBoundaries(t *testing.T) {
 }
 EOF
 
+unrelated_runs_file="$temporary_directory/unrelated-runs.log"
 tests_output="$temporary_directory/tests.log"
 set +e
-MUTATION_THRESHOLD=0.80 GITHUB_BASE_SHA="$base" GOMAXPROCS=2 GOFLAGS='-p=2' "$gate_script" >"$tests_output" 2>&1
+UNRELATED_RUNS_FILE="$unrelated_runs_file" MUTATION_THRESHOLD=0.80 GITHUB_BASE_SHA="$base" GOMAXPROCS=2 GOFLAGS='-p=2' "$gate_script" >"$tests_output" 2>&1
 tests_status=$?
 set -e
 cat "$tests_output"
@@ -108,7 +132,12 @@ if [[ "$tests_status" -ne 0 ]]; then
 	echo "mutation threshold regression: boundary tests did not pass the 0.80 gate" >&2
 	exit 1
 fi
-if ! grep -Fq 'mutation score is 100.00%' "$tests_output" || ! grep -Fq 'covered-code mutation score is 100.00%' "$tests_output"; then
+unrelated_runs="$(wc -l < "$unrelated_runs_file" | tr -d ' ')"
+if (( unrelated_runs > 3 )); then
+	echo "mutation threshold regression: unrelated test ran $unrelated_runs times across 5 mutants (per-test filtering inactive)" >&2
+	exit 1
+fi
+if ! grep -Fq 'The mutation score is 100.00%' "$tests_output" || ! grep -Fq 'The covered-code mutation score is 100.00%' "$tests_output"; then
 	echo "mutation threshold regression: boundary tests did not kill all fixture mutants" >&2
 	exit 1
 fi
@@ -158,7 +187,17 @@ if ! grep -Fq 'mutation score is 100.00%' "$temporary_directory/unstaged.log"; t
 fi
 echo "mutation threshold regression: staged and unstaged lines were checked"
 
-cat > slow_test.go <<'EOF'
+warm_gocache="$temporary_directory/warm-gocache"
+mkdir -p "$warm_gocache"
+printf 'GOCACHE=%s\n' "$warm_gocache" > "$temporary_directory/go.env"
+env -u GOCACHE GOENV="$temporary_directory/go.env" GITHUB_BASE_SHA="$local_base" "$gate_script" > "$temporary_directory/gocache.log" 2>&1
+if [[ -z "$(ls -A "$warm_gocache")" ]]; then
+	echo "mutation threshold regression: unset GOCACHE did not reuse go env GOCACHE" >&2
+	exit 1
+fi
+echo "mutation threshold regression: unset GOCACHE reused go env GOCACHE"
+
+cat > 00_slow_test.go <<'EOF'
 package mutationprobe
 
 import (
@@ -168,11 +207,39 @@ import (
 
 func TestSlowHealthySuite(t *testing.T) {
 	time.Sleep(11 * time.Second)
+	recordTestRun(t, "SLOW_RUNS_FILE")
+	if !IsPositive(1) {
+		t.Fatal("expected positive")
+	}
 }
 EOF
-GITHUB_BASE_SHA="$local_base" "$gate_script" > "$temporary_directory/slow-suite.log" 2>&1
-if ! grep -Fq 'mutation score is 100.00%' "$temporary_directory/slow-suite.log"; then
+slow_runs_file="$temporary_directory/slow-runs.log"
+SLOW_RUNS_FILE="$slow_runs_file" GITHUB_BASE_SHA="$local_base" "$gate_script" > "$temporary_directory/slow-suite.log" 2>&1
+if ! grep -Fq 'The mutation score is 100.00%' "$temporary_directory/slow-suite.log"; then
+	cat "$temporary_directory/slow-suite.log"
 	echo "mutation threshold regression: a healthy suite slower than ten seconds was rejected" >&2
 	exit 1
 fi
-echo "mutation threshold regression: the mutant budget follows the healthy baseline"
+slow_runs="$(wc -l < "$slow_runs_file" | tr -d ' ')"
+if (( slow_runs < 4 )); then
+	cat "$temporary_directory/slow-suite.log"
+	echo "mutation threshold regression: slow covering test completed only $slow_runs times (expected mutant runs to complete past 10s)" >&2
+	exit 1
+fi
+echo "mutation threshold regression: the mutant budget follows the healthy baseline ($slow_runs completed sleeps)"
+
+git checkout -q -- positive.go
+rm -f 00_slow_test.go
+git checkout -qb diverged-base "$base"
+printf 'package mutationprobe\n\nfunc Unchanged(n int) bool { return n > 200 }\n' > positive.go
+git add positive.go
+git commit -qm "base branch advances on untouched function"
+diverged_base="$(git rev-parse HEAD)"
+git checkout -q -
+GITHUB_BASE_SHA="$diverged_base" "$gate_script" > "$temporary_directory/diverged.log" 2>&1
+if ! grep -Fq 'The mutation score is 100.00%' "$temporary_directory/diverged.log"; then
+	cat "$temporary_directory/diverged.log"
+	echo "mutation threshold characterization: diverged base branch did not compare against merge-base" >&2
+	exit 1
+fi
+echo "mutation threshold characterization: diverged base branch compared against merge-base"
