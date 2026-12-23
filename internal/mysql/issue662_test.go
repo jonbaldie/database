@@ -3184,12 +3184,54 @@ func TestIssue662SetOperationsNestedCachesAndDerivedTableCleanup(t *testing.T) {
 	if groupKeyReleaseBefore != 0 || groupKeyReleaseUsage.ExecutionMemoryBytes != 0 {
 		t.Fatalf("GROUP BY key release leaked bytes: before=%d after=%d", groupKeyReleaseBefore, groupKeyReleaseUsage.ExecutionMemoryBytes)
 	}
-	_, groupKeyTightUsage, groupKeyTightBefore, err := runQuery("SELECT CONCAT(pad, 'x'), COUNT(*) FROM sh WHERE id = 1 GROUP BY id, pad", 160<<10, false)
+	_, groupKeyTightUsage, groupKeyTightBefore, err := runQuery("SELECT COUNT(*) FROM sh WHERE id = 1 GROUP BY id, pad", 160<<10, false)
 	if !isFailureCode(err, 1114) {
 		t.Fatalf("GROUP BY live key under 160KiB error = %v, want 1114", err)
 	}
 	if groupKeyTightBefore != 0 || groupKeyTightUsage.ExecutionMemoryBytes != 0 {
 		t.Fatalf("GROUP BY live key failure leaked bytes: before=%d after=%d", groupKeyTightBefore, groupKeyTightUsage.ExecutionMemoryBytes)
+	}
+
+	seedSQL(t, executor,
+		"CREATE TABLE set_l (v INT NULL)",
+		"CREATE TABLE set_r (v INT NULL)",
+		"INSERT INTO set_l VALUES (1), (1), (2), (NULL), (NULL)",
+		"INSERT INTO set_r VALUES (1), (NULL)",
+	)
+	intersectAllRows, _, intersectAllBefore, err := runQuery("SELECT v FROM set_l INTERSECT ALL SELECT v FROM set_r ORDER BY v", 1<<20, false)
+	wantIntersectAll := [][]string{{"NULL"}, {"1"}}
+	if err != nil || !reflect.DeepEqual(intersectAllRows, wantIntersectAll) || intersectAllBefore != 0 {
+		t.Fatalf("INTERSECT ALL = (%#v, %v, leaked=%d), want %#v", intersectAllRows, err, intersectAllBefore, wantIntersectAll)
+	}
+	exceptAllRows, _, exceptAllBefore, err := runQuery("SELECT v FROM set_l EXCEPT ALL SELECT v FROM set_r ORDER BY v", 1<<20, false)
+	wantExceptAll := [][]string{{"NULL"}, {"1"}, {"2"}}
+	if err != nil || !reflect.DeepEqual(exceptAllRows, wantExceptAll) || exceptAllBefore != 0 {
+		t.Fatalf("EXCEPT ALL = (%#v, %v, leaked=%d), want %#v", exceptAllRows, err, exceptAllBefore, wantExceptAll)
+	}
+	intersectDistinctRows, _, intersectDistinctBefore, err := runQuery("SELECT v FROM set_l INTERSECT SELECT v FROM set_r ORDER BY v", 1<<20, false)
+	if err != nil || !reflect.DeepEqual(intersectDistinctRows, wantIntersectAll) || intersectDistinctBefore != 0 {
+		t.Fatalf("INTERSECT DISTINCT = (%#v, %v, leaked=%d), want %#v", intersectDistinctRows, err, intersectDistinctBefore, wantIntersectAll)
+	}
+	exceptDistinctRows, _, exceptDistinctBefore, err := runQuery("SELECT v FROM set_l EXCEPT SELECT v FROM set_r ORDER BY v", 1<<20, false)
+	wantExceptDistinct := [][]string{{"2"}}
+	if err != nil || !reflect.DeepEqual(exceptDistinctRows, wantExceptDistinct) || exceptDistinctBefore != 0 {
+		t.Fatalf("EXCEPT DISTINCT = (%#v, %v, leaked=%d), want %#v", exceptDistinctRows, err, exceptDistinctBefore, wantExceptDistinct)
+	}
+	if rowNullsAt([][]bool{{true}}, -1) != nil || rowNullsAt([][]bool{{true}}, 1) != nil || !rowNullsAt([][]bool{{true}}, 0)[0] {
+		t.Fatalf("rowNullsAt bounds mismatch")
+	}
+	metaInt := []columnMetadata{{typ: mysqlTypeLong}}
+	if setRowsEqual([]string{"1"}, nil, []string{"1", "2"}, nil, metaInt) {
+		t.Fatalf("setRowsEqual matched different lengths")
+	}
+	if setRowsEqual([]string{""}, []bool{true}, []string{"1"}, []bool{false}, metaInt) {
+		t.Fatalf("setRowsEqual matched null against non-null")
+	}
+	if !setRowsEqual([]string{""}, []bool{true}, []string{"x"}, []bool{true}, metaInt) {
+		t.Fatalf("setRowsEqual failed to match two nulls")
+	}
+	if setRowsEqual([]string{"1"}, []bool{false}, []string{"2"}, []bool{false}, metaInt) {
+		t.Fatalf("setRowsEqual matched distinct values")
 	}
 
 	bktCfg := Config{ResourceLimits: ResourceLimits{ExecutionMemoryLimitBytes: 1 << 20, AggregateExecutionMemoryLimitBytes: 1 << 20}}

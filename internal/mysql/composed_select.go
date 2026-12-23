@@ -2240,9 +2240,13 @@ func orderSetResult(result *queryResult, orderText string) error {
 }
 
 func reorderSetResult(result *queryResult, permutation []int) {
-	columnCount := len(result.columns)
-	for missing := len(result.rows) - len(result.nulls); missing > 0; missing-- {
-		result.nulls = append(result.nulls, make([]bool, columnCount))
+	if len(result.nulls) < len(result.rows) {
+		columnCount := len(result.columns)
+		extra := make([][]bool, len(result.rows)-len(result.nulls))
+		for i := range extra {
+			extra[i] = make([]bool, columnCount)
+		}
+		result.nulls = append(result.nulls, extra...)
 	}
 	for start := range permutation {
 		if permutation[start] < 0 || permutation[start] == start {
