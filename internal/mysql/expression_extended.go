@@ -222,7 +222,7 @@ func substringValue(arguments []exprValue) (exprValue, error) {
 		if err != nil {
 			return exprValue{}, err
 		}
-		return exprValue{kind: valueString, s: text[start:end], binary: true}, nil
+		return exprValue{kind: valueString, s: detachSubstring(text, text[start:end]), binary: true}, nil
 	}
 	runes := []rune(text)
 	start, end, err := substringBounds(len(runes), position, arguments)

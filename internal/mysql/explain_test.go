@@ -150,7 +150,7 @@ func TestExplainAnalyzeReportsSpillEvidence(t *testing.T) {
 	executor := explainExecutor(t)
 	seedSQL(t, executor, "INSERT INTO orders VALUES (2, 8, 20), (3, 9, 30), (4, 10, 40), (5, 11, 60)")
 	config := Config{ResourceLimits: ResourceLimits{
-		ExecutionMemoryLimitBytes: 50, AggregateExecutionMemoryLimitBytes: 50,
+		ExecutionMemoryLimitBytes: 1000, AggregateExecutionMemoryLimitBytes: 1000,
 		TemporaryStorageLimitBytes: 1024, AggregateTemporaryStorageLimitBytes: 1024,
 	}}
 	resources := newStatementResources(newResourceManager(config), config, nil)

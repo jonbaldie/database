@@ -2,9 +2,11 @@ package mysql
 
 import (
 	"errors"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unsafe"
 )
 
 // ResourceUsage is the non-sensitive, server-wide evidence that diagnostics
@@ -185,14 +187,53 @@ func (m *resourceManager) usage() ResourceUsage {
 // It is created after command admission and is released before the next client
 // command is accepted, so a failed statement cannot leak aggregate capacity.
 type statementResources struct {
-	mu        sync.Mutex
-	manager   *resourceManager
-	cancel    <-chan struct{}
-	deadline  time.Time
-	limits    resourceLimits
-	state     resourceState
-	failure   string
-	finalized bool
+	mu         sync.Mutex
+	manager    *resourceManager
+	cancel     <-chan struct{}
+	deadline   time.Time
+	limits     resourceLimits
+	state      resourceState
+	spiller    func() error
+	pendingRow *pendingJoinRow
+	spans      stringSpanPool
+	failure    string
+	finalized  bool
+}
+
+const spanBlockMaxSize = 128
+
+type stringSpan struct {
+	base  *byte
+	start uintptr
+	end   uintptr
+	count int
+}
+
+type spanBlock struct {
+	spans []stringSpan
+}
+
+func (b spanBlock) lastEnd() uintptr {
+	return b.spans[len(b.spans)-1].end
+}
+
+type stringSpanPool struct {
+	blocks []spanBlock
+}
+
+type spanMerge struct {
+	startBlock int
+	startIdx   int
+	endBlock   int
+	endIdx     int
+	merged     stringSpan
+}
+
+type pendingJoinRow struct {
+	valuesPtr, lockPtr *string
+	bytes              int64
+	lockKey            string
+	claimed            bool
 }
 
 func newStatementResources(manager *resourceManager, config Config, cancel <-chan struct{}) *statementResources {
@@ -241,9 +282,36 @@ func (r *statementResources) checkLocked() error {
 	return nil
 }
 
+func (r *statementResources) setSpiller(fn func() error) func() error {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	previous := r.spiller
+	r.spiller = fn
+	r.mu.Unlock()
+	return previous
+}
+
+func (r *statementResources) trySpillForReservation(bytes int64) (bool, error) {
+	r.mu.Lock()
+	spiller := r.spiller
+	r.mu.Unlock()
+	if spiller == nil {
+		return false, nil
+	}
+	if ok, err := tryReserveStatementMemory(r, bytes); err != nil || ok {
+		return ok, err
+	}
+	return false, spiller()
+}
+
 func reserveStatementMemory(r *statementResources, bytes int64) error {
 	if r == nil {
 		return nil
+	}
+	if reserved, err := r.trySpillForReservation(bytes); err != nil || reserved {
+		return err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -253,25 +321,10 @@ func reserveStatementMemory(r *statementResources, bytes int64) error {
 	if bytes <= 0 {
 		return nil
 	}
-	if r.limits.memory > 0 && r.state.memory+bytes > r.limits.memory {
-		return r.failLocked(executionMemoryLimitFailure())
-	}
-	if err := r.manager.reserveMemory(bytes); err != nil {
-		return r.failLocked(err)
-	}
-	r.state.memory += bytes
-	if r.state.memory > r.state.peakMemory {
-		r.state.peakMemory = r.state.memory
-	}
-	return nil
+	return reserveStatementMemoryLocked(r, bytes)
 }
 
-func tryReserveStatementMemory(r *statementResources, bytes int64) (bool, error) {
-	if r == nil {
-		return true, nil
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
+func tryReserveStatementMemoryLocked(r *statementResources, bytes int64) (bool, error) {
 	if err := r.checkLocked(); err != nil {
 		return false, err
 	}
@@ -289,6 +342,466 @@ func tryReserveStatementMemory(r *statementResources, bytes int64) (bool, error)
 		r.state.peakMemory = r.state.memory
 	}
 	return true, nil
+}
+
+func tryReserveStatementMemory(r *statementResources, bytes int64) (bool, error) {
+	if r == nil {
+		return true, nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return tryReserveStatementMemoryLocked(r, bytes)
+}
+
+func (r *statementResources) acquireString(s string) error {
+	_, err := acquireStatementStringMode(r, s, true)
+	return err
+}
+
+func (r *statementResources) releaseString(s string) {
+	releaseStatementString(r, s)
+}
+
+func acquireStatementStringMode(r *statementResources, s string, allowSpill bool) (bool, error) {
+	if r == nil || len(s) == 0 {
+		return true, nil
+	}
+	ptr, want := unsafe.StringData(s), int64(len(s))
+	r.mu.Lock()
+	if ok, err := tryAcquireStatementStringLocked(r, ptr, want); err != nil || ok || !allowSpill {
+		r.mu.Unlock()
+		return ok, err
+	}
+	spiller := r.spiller
+	r.mu.Unlock()
+	if spiller != nil {
+		if err := spiller(); err != nil {
+			return false, err
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return commitAcquireStatementStringLocked(r, ptr, want)
+}
+
+func stringSpanBounds(ptr *byte, want int64) (uintptr, uintptr) {
+	start := uintptr(unsafe.Pointer(ptr))
+	return start, start + uintptr(want)
+}
+
+func (p *stringSpanPool) findCovering(start, end uintptr) (int, int) {
+	blockCount := len(p.blocks)
+	blockIndex := sort.Search(blockCount, func(i int) bool { return p.blocks[i].lastEnd() > start })
+	if blockIndex >= blockCount {
+		return -1, -1
+	}
+	spans := p.blocks[blockIndex].spans
+	spanIndex := sort.Search(len(spans), func(i int) bool { return spans[i].end > start })
+	if spanIndex < len(spans) && spans[spanIndex].start <= start && end <= spans[spanIndex].end {
+		return blockIndex, spanIndex
+	}
+	return -1, -1
+}
+
+func (p *stringSpanPool) planMerge(base *byte, start, end uintptr) (spanMerge, int64) {
+	blockCount := len(p.blocks)
+	startBlock := sort.Search(blockCount, func(i int) bool { return p.blocks[i].lastEnd() > start })
+	if startBlock >= blockCount {
+		return spanMerge{
+			startBlock: blockCount, endBlock: blockCount,
+			merged: stringSpan{base: base, start: start, end: end, count: 1},
+		}, int64(end - start)
+	}
+	startIdx := sort.Search(len(p.blocks[startBlock].spans), func(i int) bool { return p.blocks[startBlock].spans[i].end > start })
+	b, i := startBlock, startIdx
+	newBase, newStart, newEnd := base, start, end
+	var oldBytes int64
+	oldCount := 0
+	for b < blockCount {
+		span := p.blocks[b].spans[i]
+		if span.start >= end {
+			break
+		}
+		if span.start < newStart {
+			newBase, newStart = span.base, span.start
+		}
+		newEnd = max(newEnd, span.end)
+		oldBytes += int64(span.end - span.start)
+		oldCount += span.count
+		i++
+		if i == len(p.blocks[b].spans) {
+			b++
+			i = 0
+		}
+	}
+	merged := stringSpan{base: newBase, start: newStart, end: newEnd, count: oldCount + 1}
+	return spanMerge{startBlock: startBlock, startIdx: startIdx, endBlock: b, endIdx: i, merged: merged}, int64(newEnd-newStart) - oldBytes
+}
+
+func spliceSpans(spans []stringSpan, lo, hi int, merged stringSpan) []stringSpan {
+	if hi == lo+1 {
+		spans[lo] = merged
+		return spans
+	}
+	if hi == lo {
+		spans = append(spans, stringSpan{})
+		copy(spans[lo+1:], spans[lo:])
+		spans[lo] = merged
+		return spans
+	}
+	spans[lo] = merged
+	copy(spans[lo+1:], spans[hi:])
+	newLen := len(spans) - (hi - lo - 1)
+	clear(spans[newLen:])
+	return spans[:newLen]
+}
+
+func (p *stringSpanPool) splitBlock(blockIndex int) {
+	spans := p.blocks[blockIndex].spans
+	if len(spans) <= spanBlockMaxSize {
+		return
+	}
+	mid := len(spans) / 2
+	right := append([]stringSpan(nil), spans[mid:]...)
+	clear(spans[mid:])
+	p.blocks[blockIndex].spans = spans[:mid]
+	p.blocks = append(p.blocks, spanBlock{})
+	copy(p.blocks[blockIndex+2:], p.blocks[blockIndex+1:])
+	p.blocks[blockIndex+1] = spanBlock{spans: right}
+}
+
+func (p *stringSpanPool) applyMerge(m spanMerge) {
+	if m.startBlock == len(p.blocks) {
+		if len(p.blocks) == 0 {
+			p.blocks = append(p.blocks, spanBlock{spans: []stringSpan{m.merged}})
+			return
+		}
+		last := len(p.blocks) - 1
+		p.blocks[last].spans = append(p.blocks[last].spans, m.merged)
+		p.splitBlock(last)
+		return
+	}
+	if m.startBlock == m.endBlock {
+		p.blocks[m.startBlock].spans = spliceSpans(p.blocks[m.startBlock].spans, m.startIdx, m.endIdx, m.merged)
+		p.splitBlock(m.startBlock)
+		return
+	}
+	clear(p.blocks[m.startBlock].spans[m.startIdx:])
+	p.blocks[m.startBlock].spans = append(p.blocks[m.startBlock].spans[:m.startIdx], m.merged)
+	if m.endBlock < len(p.blocks) && m.endIdx > 0 {
+		p.blocks[m.endBlock].spans = append([]stringSpan(nil), p.blocks[m.endBlock].spans[m.endIdx:]...)
+	}
+	removeCount := m.endBlock - m.startBlock - 1
+	if removeCount > 0 {
+		copy(p.blocks[m.startBlock+1:], p.blocks[m.endBlock:])
+		clear(p.blocks[len(p.blocks)-removeCount:])
+		p.blocks = p.blocks[:len(p.blocks)-removeCount]
+	}
+	p.splitBlock(m.startBlock)
+}
+
+func (p *stringSpanPool) release(start, end uintptr) int64 {
+	blockIndex, spanIndex := p.findCovering(start, end)
+	if blockIndex < 0 {
+		return 0
+	}
+	spans := p.blocks[blockIndex].spans
+	if spans[spanIndex].count > 1 {
+		spans[spanIndex].count--
+		return 0
+	}
+	released := int64(spans[spanIndex].end - spans[spanIndex].start)
+	copy(spans[spanIndex:], spans[spanIndex+1:])
+	spans[len(spans)-1] = stringSpan{}
+	spans = spans[:len(spans)-1]
+	if len(spans) > 0 {
+		p.blocks[blockIndex].spans = spans
+		return released
+	}
+	copy(p.blocks[blockIndex:], p.blocks[blockIndex+1:])
+	p.blocks[len(p.blocks)-1] = spanBlock{}
+	p.blocks = p.blocks[:len(p.blocks)-1]
+	return released
+}
+
+func tryAcquireStatementStringLocked(r *statementResources, ptr *byte, want int64) (bool, error) {
+	start, end := stringSpanBounds(ptr, want)
+	if blockIndex, spanIndex := r.spans.findCovering(start, end); blockIndex >= 0 {
+		r.spans.blocks[blockIndex].spans[spanIndex].count++
+		return true, nil
+	}
+	merge, delta := r.spans.planMerge(ptr, start, end)
+	ok, err := tryReserveStatementMemoryLocked(r, delta)
+	if !ok {
+		return false, err
+	}
+	r.spans.applyMerge(merge)
+	return true, nil
+}
+
+func commitAcquireStatementStringLocked(r *statementResources, ptr *byte, want int64) (bool, error) {
+	start, end := stringSpanBounds(ptr, want)
+	if blockIndex, spanIndex := r.spans.findCovering(start, end); blockIndex >= 0 {
+		r.spans.blocks[blockIndex].spans[spanIndex].count++
+		return true, nil
+	}
+	if err := r.checkLocked(); err != nil {
+		return false, err
+	}
+	merge, delta := r.spans.planMerge(ptr, start, end)
+	if err := reserveStatementMemoryLocked(r, delta); err != nil {
+		return false, err
+	}
+	r.spans.applyMerge(merge)
+	return true, nil
+}
+
+func releaseStatementStringLocked(r *statementResources, ptr *byte, want int64) int64 {
+	start, end := stringSpanBounds(ptr, want)
+	return r.spans.release(start, end)
+}
+
+func releaseStatementString(r *statementResources, s string) {
+	if r == nil || len(s) == 0 {
+		return
+	}
+	ptr, want := unsafe.StringData(s), int64(len(s))
+	r.mu.Lock()
+	bytes := releaseStatementStringLocked(r, ptr, want)
+	r.mu.Unlock()
+	if bytes > 0 {
+		releaseStatementMemory(r, bytes)
+	}
+}
+
+func acquireStatementStringsMode(r *statementResources, values []string, allowSpill bool) (bool, error) {
+	for i, s := range values {
+		ok, err := acquireStatementStringMode(r, s, allowSpill)
+		if !ok {
+			releaseStatementStrings(r, values[:i])
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func releaseStatementStrings(r *statementResources, values []string) {
+	for _, s := range values {
+		releaseStatementString(r, s)
+	}
+}
+
+func acquireStatementExprStringsMode(r *statementResources, values []exprValue, allowSpill bool) (bool, error) {
+	for i, v := range values {
+		ok, err := acquireStatementStringMode(r, v.s, allowSpill)
+		if !ok {
+			releaseStatementExprStrings(r, values[:i])
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func releaseStatementExprStrings(r *statementResources, values []exprValue) {
+	for _, v := range values {
+		releaseStatementString(r, v.s)
+	}
+}
+
+func acquireStringSlices(r *statementResources, slices [][]string, allowSpill bool) (bool, error) {
+	for i, slice := range slices {
+		if ok, err := acquireStatementStringsMode(r, slice, allowSpill); !ok {
+			for j := 0; j < i; j++ {
+				releaseStatementStrings(r, slices[j])
+			}
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func acquireExprSlices(r *statementResources, slices [][]exprValue, allowSpill bool) (bool, error) {
+	for i, slice := range slices {
+		if ok, err := acquireStatementExprStringsMode(r, slice, allowSpill); !ok {
+			for j := 0; j < i; j++ {
+				releaseStatementExprStrings(r, slices[j])
+			}
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func acquireResultStringsMode(r *statementResources, result relationalResultRow, skipLastLock, allowSpill bool) (bool, error) {
+	lockKeys := result.source.lockKeys
+	if skipLastLock && len(lockKeys) > 0 {
+		lockKeys = lockKeys[:len(lockKeys)-1]
+	}
+	stringSlices := [3][]string{result.source.values, lockKeys, result.values}
+	if ok, err := acquireStringSlices(r, stringSlices[:], allowSpill); !ok {
+		return false, err
+	}
+	exprSlices := [2][]exprValue{result.projections, result.orders}
+	if ok, err := acquireExprSlices(r, exprSlices[:], allowSpill); !ok {
+		for _, s := range stringSlices {
+			releaseStatementStrings(r, s)
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func releaseResultStrings(r *statementResources, result relationalResultRow) {
+	if r == nil {
+		return
+	}
+	releaseStatementStrings(r, result.source.values)
+	releaseStatementStrings(r, result.source.lockKeys)
+	releaseStatementStrings(r, result.values)
+	releaseStatementExprStrings(r, result.projections)
+	releaseStatementExprStrings(r, result.orders)
+}
+
+func reserveTransientRow(r *statementResources, row relationRow) (func(), error) {
+	if r == nil {
+		return func() {}, nil
+	}
+	header := int64(relationRowHeaderMemory(row))
+	if err := reserveStatementMemory(r, header); err != nil {
+		return nil, err
+	}
+	lockKey := joinCandidateLockKey(row)
+	if err := r.acquireString(lockKey); err != nil {
+		releaseStatementMemory(r, header)
+		return nil, err
+	}
+	pending := &pendingJoinRow{
+		valuesPtr: unsafe.SliceData(row.values),
+		lockPtr:   unsafe.SliceData(row.lockKeys),
+		bytes:     header,
+		lockKey:   lockKey,
+	}
+	prev := pushPendingRow(r, pending)
+	return func() {
+		if !releasePendingRow(r, prev, pending) {
+			releaseStatementString(r, lockKey)
+		}
+	}, nil
+}
+
+func pushPendingRow(r *statementResources, pending *pendingJoinRow) *pendingJoinRow {
+	r.mu.Lock()
+	prev := r.pendingRow
+	r.pendingRow = pending
+	r.mu.Unlock()
+	return prev
+}
+
+func releasePendingRow(r *statementResources, prev, pending *pendingJoinRow) bool {
+	r.mu.Lock()
+	r.pendingRow = prev
+	claimed := pending.claimed
+	var unclaimed int64
+	if !claimed {
+		unclaimed = pending.bytes
+	}
+	r.mu.Unlock()
+	releaseStatementMemory(r, unclaimed)
+	return claimed
+}
+
+func pendingRowPreview(r *statementResources, row relationRow) (int64, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p := r.pendingRow
+	if p == nil || p.claimed || p.valuesPtr != unsafe.SliceData(row.values) || p.lockPtr != unsafe.SliceData(row.lockKeys) {
+		return 0, false
+	}
+	return p.bytes, len(p.lockKey) > 0
+}
+
+func pendingRowCommit(r *statementResources, row relationRow) int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p := r.pendingRow
+	if p == nil || p.claimed || p.valuesPtr != unsafe.SliceData(row.values) || p.lockPtr != unsafe.SliceData(row.lockKeys) {
+		return 0
+	}
+	p.claimed = true
+	if len(p.lockKey) == 0 {
+		return 0
+	}
+	return releaseStatementStringLocked(r, unsafe.StringData(p.lockKey), int64(len(p.lockKey)))
+}
+
+func acquireRetainedRow(r *statementResources, row relationRow) (int64, error) {
+	header := int64(relationRowHeaderMemory(row))
+	if r == nil {
+		return header, nil
+	}
+	claimed, skipLastLock := pendingRowPreview(r, row)
+	delta := header - claimed
+	if err := reserveStatementMemory(r, delta); err != nil {
+		return 0, err
+	}
+	if _, err := acquireStatementStringsMode(r, row.values, true); err != nil {
+		releaseStatementMemory(r, delta)
+		return 0, err
+	}
+	lockKeys := row.lockKeys
+	if skipLastLock && len(lockKeys) > 0 {
+		lockKeys = lockKeys[:len(lockKeys)-1]
+	}
+	if _, err := acquireStatementStringsMode(r, lockKeys, true); err != nil {
+		releaseStatementStrings(r, row.values)
+		releaseStatementMemory(r, delta)
+		return 0, err
+	}
+	return header + pendingRowCommit(r, row), nil
+}
+
+func releaseRetainedRow(r *statementResources, row relationRow) {
+	if r == nil {
+		return
+	}
+	releaseStatementStrings(r, row.values)
+	releaseStatementStrings(r, row.lockKeys)
+}
+
+func acquireRetainedResult(r *statementResources, result relationalResultRow) (int64, error) {
+	header := int64(resultRowHeaderMemory(result))
+	if r == nil {
+		return header, nil
+	}
+	claimed, skipLastLock := pendingRowPreview(r, result.source)
+	delta := header - claimed
+	if err := reserveStatementMemory(r, delta); err != nil {
+		return 0, err
+	}
+	if _, err := acquireResultStringsMode(r, result, skipLastLock, true); err != nil {
+		releaseStatementMemory(r, delta)
+		return 0, err
+	}
+	return header + pendingRowCommit(r, result.source), nil
+}
+
+func tryAcquireRetainedResult(r *statementResources, result relationalResultRow) (int64, bool, error) {
+	header := int64(resultRowHeaderMemory(result))
+	if r == nil {
+		return header, true, nil
+	}
+	claimed, skipLastLock := pendingRowPreview(r, result.source)
+	delta := header - claimed
+	ok, err := tryReserveStatementMemory(r, delta)
+	if !ok {
+		return 0, false, err
+	}
+	ok, err = acquireResultStringsMode(r, result, skipLastLock, false)
+	if !ok {
+		releaseStatementMemory(r, delta)
+		return 0, false, err
+	}
+	return header + pendingRowCommit(r, result.source), true, nil
 }
 
 // observeMemory records the current size of one retained working set. It only
@@ -441,6 +954,7 @@ func closeStatementResources(r *statementResources) {
 	r.mu.Lock()
 	memory, temporary := r.state.memory, r.state.temporary
 	r.state.memory, r.state.temporary = 0, 0
+	r.pendingRow, r.spans = nil, stringSpanPool{}
 	r.mu.Unlock()
 	r.manager.releaseMemory(memory)
 	r.manager.releaseTemporary(temporary)
@@ -458,6 +972,87 @@ func finalizeStatementResources(r *statementResources) {
 	r.mu.Unlock()
 }
 
+func syncSliceSpareCapacity(r *statementResources, spareReserved *int64, spareSlots int, slotSize uintptr) error {
+	if r == nil {
+		return nil
+	}
+	want := int64(spareSlots) * int64(slotSize)
+	delta := want - *spareReserved
+	if delta > 0 {
+		if err := reserveStatementMemory(r, delta); err != nil {
+			return err
+		}
+	} else if delta < 0 {
+		releaseStatementMemory(r, -delta)
+	}
+	*spareReserved = want
+	return nil
+}
+
+func bucketSliceDeltaBytes(found bool, prevCap, newCap int, keySize, sliceSize, elemSize uintptr) int64 {
+	delta := int64(newCap-prevCap) * int64(elemSize)
+	if !found {
+		delta += int64(keySize) + int64(sliceSize)
+	}
+	return delta
+}
+
+func queryResultRowOverhead(row []string, nulls []bool) int64 {
+	return int64(cap(nulls)) + int64(cap(row))*int64(relationStringHeaderBytes)
+}
+
+func queryResultSliceHeaderBytes(rowCap, nullCap, acquiredCap int) int64 {
+	return int64(rowCap)*int64(unsafe.Sizeof([]string{})) +
+		int64(nullCap)*int64(unsafe.Sizeof([]bool{})) +
+		int64(acquiredCap)*int64(relationStringHeaderBytes)
+}
+
+func acquireQueryResultMemory(r *statementResources, rows [][]string, nulls [][]bool) (func(), error) {
+	if r == nil {
+		return nil, nil
+	}
+	overhead := int64(cap(rows))*int64(unsafe.Sizeof([]string{})) + int64(cap(nulls))*int64(unsafe.Sizeof([]bool{}))
+	cellCount := 0
+	for _, rowNulls := range nulls {
+		overhead += int64(cap(rowNulls))
+	}
+	for _, row := range rows {
+		overhead += int64(cap(row)) * int64(relationStringHeaderBytes)
+		cellCount += len(row)
+	}
+	overhead += int64(cellCount) * int64(relationStringHeaderBytes)
+	if err := reserveStatementMemory(r, overhead); err != nil {
+		return nil, err
+	}
+	return acquirePreReservedQueryResultMemory(r, rows, cellCount, overhead)
+}
+
+func acquirePreReservedQueryResultMemory(r *statementResources, rows [][]string, cellCount int, overhead int64) (func(), error) {
+	if r == nil {
+		return nil, nil
+	}
+	acquired := make([]string, 0, cellCount)
+	for _, row := range rows {
+		if _, err := acquireStatementStringsMode(r, row, true); err != nil {
+			releaseStatementStrings(r, acquired)
+			releaseStatementMemory(r, overhead)
+			return nil, err
+		}
+		acquired = append(acquired, row...)
+	}
+	return func() {
+		releaseStatementStrings(r, acquired)
+		releaseStatementMemory(r, overhead)
+	}, nil
+}
+
+func (s *session) statementResources() *statementResources {
+	if s == nil {
+		return nil
+	}
+	return s.resources
+}
+
 func (s *session) checkStatementResources() error {
 	if s == nil {
 		return nil
@@ -472,14 +1067,11 @@ func (s *session) observeBufferedMemory(bytes int) error {
 	return observeStatementMemory(s.resources, int64(bytes))
 }
 
-func (s *session) reserveDeliveredRow(bytes int) (func(), error) {
-	if s == nil || s.resources == nil || bytes <= 0 {
+func (s *session) reserveDeliveredRow(values []string, nulls []bool) (func(), error) {
+	if s == nil || s.resources == nil {
 		return func() {}, nil
 	}
-	if err := reserveStatementMemory(s.resources, int64(bytes)); err != nil {
-		return nil, err
-	}
-	return func() { releaseStatementMemory(s.resources, int64(bytes)) }, nil
+	return acquireQueryResultMemory(s.resources, [][]string{values}, [][]bool{nulls})
 }
 
 func (s *session) resourceSnapshot() resourceStateSnapshot {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unsafe"
 )
 
 // relationalSpillSorter is the external-sort path for ordinary ordered reads.
@@ -16,14 +17,15 @@ import (
 // runs to the operating-system temporary directory, and merges them only while
 // result delivery consumes the stream.
 type relationalSpillSorter struct {
-	plan      *relationalSelectPlan
-	rows      []relationalResultRow
-	memory    int64
-	runs      []relationalSpillRun
-	released  map[string]struct{}
-	nextRun   int
-	inputRows int
-	delivery  relationalSpillDelivery
+	plan         *relationalSelectPlan
+	rows         []relationalResultRow
+	headerMemory int64
+	spareMemory  int64
+	runs         []relationalSpillRun
+	released     map[string]struct{}
+	nextRun      int
+	inputRows    int
+	delivery     relationalSpillDelivery
 }
 
 type relationalSpillRun struct {
@@ -89,6 +91,8 @@ func (p *relationalSelectPlan) spillSortOrdersSupported() bool {
 func (p *relationalSelectPlan) spilledSortResult() (*queryResult, error) {
 	started := time.Now()
 	sorter := relationalSpillSorter{plan: p, delivery: relationalSpillDelivery{plan: p}}
+	previousSpiller := p.session.resources.setSpiller(sorter.flush)
+	defer p.session.resources.setSpiller(previousSpiller)
 	sourceRows, matchedRows := 0, 0
 	err := p.forEachSourceRow(func(row relationRow) error {
 		sourceRows++
@@ -123,9 +127,35 @@ func (p *relationalSelectPlan) recordSpillSort(rows int, elapsed time.Duration) 
 	}
 }
 
+func tryBufferSpillRow(s *relationalSpillSorter, row relationalResultRow) (bool, error) {
+	resources := s.plan.session.resources
+	prevLen := len(s.rows)
+	candidate := append(s.rows, relationalResultRow{})
+	wantSpare := int64(cap(candidate)-len(candidate)) * int64(unsafe.Sizeof(relationalResultRow{}))
+	growth := max(int64(0), wantSpare-s.spareMemory)
+	if growth > 0 {
+		ok, err := tryReserveStatementMemory(resources, growth)
+		if !ok {
+			return false, err
+		}
+	}
+	header, reserved, err := tryAcquireRetainedResult(resources, row)
+	if !reserved {
+		releaseStatementMemory(resources, growth)
+		return false, err
+	}
+	if shrink := s.spareMemory - wantSpare; shrink > 0 {
+		releaseStatementMemory(resources, shrink)
+	}
+	candidate[prevLen] = row
+	s.rows = candidate
+	s.spareMemory = wantSpare
+	s.headerMemory += header
+	return true, nil
+}
+
 func (s *relationalSpillSorter) append(row relationalResultRow) error {
-	bytes := int64(spilledRelationalRowMemory(row))
-	reserved, err := tryReserveStatementMemory(s.plan.session.resources, bytes)
+	reserved, err := tryBufferSpillRow(s, row)
 	if err != nil {
 		return err
 	}
@@ -133,14 +163,12 @@ func (s *relationalSpillSorter) append(row relationalResultRow) error {
 		if err := s.flush(); err != nil {
 			return err
 		}
-		reserved, err = tryReserveStatementMemory(s.plan.session.resources, bytes)
+		reserved, err = tryBufferSpillRow(s, row)
 		if err != nil {
 			return err
 		}
 	}
 	if reserved {
-		s.rows = append(s.rows, row)
-		s.memory += bytes
 		s.inputRows++
 		return nil
 	}
@@ -167,9 +195,17 @@ func (s *relationalSpillSorter) flush() error {
 	if err := s.writeRun(s.rows); err != nil {
 		return err
 	}
-	releaseStatementMemory(s.plan.session.resources, s.memory)
-	s.rows, s.memory = nil, 0
+	s.releaseBuffered()
 	return nil
+}
+
+func (s *relationalSpillSorter) releaseBuffered() {
+	resources := s.plan.session.resources
+	releaseStatementMemory(resources, s.headerMemory+s.spareMemory)
+	for _, row := range s.rows {
+		releaseResultStrings(resources, row)
+	}
+	s.rows, s.headerMemory, s.spareMemory = nil, 0, 0
 }
 
 func (s *relationalSpillSorter) writeRun(rows []relationalResultRow) error {
@@ -331,7 +367,7 @@ func (d *relationalSpillDelivery) yieldDeliveredRow(values []string, nulls []boo
 	if !reserveDelivery {
 		return yield(values, nulls)
 	}
-	release, err := d.plan.session.reserveDeliveredRow(queryResultMemory([][]string{values}, [][]bool{nulls}))
+	release, err := d.plan.session.reserveDeliveredRow(values, nulls)
 	if err != nil {
 		return err
 	}
@@ -431,8 +467,7 @@ func (m relationalSpillMerger) runReaders(runs []relationalSpillRun) ([]*relatio
 }
 
 func (s *relationalSpillSorter) close() {
-	releaseStatementMemory(s.plan.session.resources, s.memory)
-	s.memory, s.rows = 0, nil
+	s.releaseBuffered()
 	for _, run := range s.runs {
 		s.releaseRun(run)
 	}
@@ -486,10 +521,6 @@ func compareRelationalSpillOrder(left, right relationalResultRow, orderIndex int
 	return strings.Compare(leftValue.render(), rightValue.render())
 }
 
-func spilledRelationalRowMemory(row relationalResultRow) int {
-	return relationalResultRowMemory(row) + relationRowMemory(row.source)
-}
-
 func storeRelationalRow(row relationalResultRow) storedRelationalRow {
 	return storedRelationalRow{
 		Values: row.values, Nulls: row.nulls, SourceValues: row.source.values, SourceLockKeys: row.source.lockKeys,
@@ -530,21 +561,31 @@ func newRelationalSpillReader(resources *statementResources, run relationalSpill
 	return reader, nil
 }
 
+func (r *relationalSpillReader) releaseRow() {
+	if r.memory > 0 {
+		releaseStatementMemory(r.resources, r.memory)
+		r.memory = 0
+	}
+	if r.present {
+		releaseResultStrings(r.resources, r.row)
+		r.row = relationalResultRow{}
+		r.present = false
+	}
+}
+
 func (r *relationalSpillReader) advance() error {
-	releaseStatementMemory(r.resources, r.memory)
-	r.memory = 0
+	r.releaseRow()
 	var stored storedRelationalRow
 	err := r.input.decoder.Decode(&stored)
 	if errors.Is(err, io.EOF) {
-		r.present = false
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("read sort spill: %w", err)
 	}
 	row := loadRelationalRow(stored)
-	memory := int64(spilledRelationalRowMemory(row))
-	if err := reserveStatementMemory(r.resources, memory); err != nil {
+	memory, err := acquireRetainedResult(r.resources, row)
+	if err != nil {
 		return err
 	}
 	r.row, r.memory, r.present = row, memory, true
@@ -555,8 +596,7 @@ func (r *relationalSpillReader) close() error {
 	if r == nil {
 		return nil
 	}
-	releaseStatementMemory(r.resources, r.memory)
-	r.memory = 0
+	r.releaseRow()
 	return r.input.close()
 }
 

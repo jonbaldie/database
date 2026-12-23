@@ -17,7 +17,7 @@ func TestMetadataFailureRemovesSortSpills(t *testing.T) {
 	directory := initializedInstance(t, runner)
 	instance := startInstance(t, runner, blackbox.InstanceOptions{
 		DataDirectory: directory, Diagnostics: true,
-		Arguments: []string{"--max-allowed-packet=1024", "--execution-memory-limit-bytes=30", "--aggregate-execution-memory-limit-bytes=30", "--temporary-storage-limit-bytes=4096", "--aggregate-temporary-storage-limit-bytes=4096"},
+		Arguments: []string{"--max-allowed-packet=1024", "--execution-memory-limit-bytes=200", "--aggregate-execution-memory-limit-bytes=200", "--temporary-storage-limit-bytes=4096", "--aggregate-temporary-storage-limit-bytes=4096"},
 	})
 	defer func() { _ = instance.Process.Stop(); _ = instance.Process.Wait() }()
 	client := newWireClient(t, instance.MySQLAddress, "admin", "lifecycle-secret")
