@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.24] - 2026-12-25
+
+### Changed
+
+- Built with Go 1.26.12 to pass the vulnerability check.
+- Cached folded character comparison keys in `LIKE` matching so repeated pattern checks allocate linearly instead of per cell.
+
+### Fixed
+
+- Checked the catalog revision under lock before committing row batches. Conflicted batches no longer write rows that reappear after a restart.
+- Published the replacement checkpoint and rotated the WAL before updating `tables.meta` on `DROP TABLE`. A crash during a drop no longer breaks startup.
+- Framed WAL records in one write and truncated incomplete final WAL records on startup. Mid-log corruption still fails startup, and validation commands stay read-only.
+- Verified global checkpoint SHA-256 digests before decoding rows, bounded checkpoint row and column allocations by remaining bytes, and capped total backup extraction at 16 GiB.
+- Rejected control characters, `/`, `\`, `,`, and `;` in SQL identifiers. Kept quoted database names with dots intact during lookup, encoded `tables.meta` as versioned JSON (`#tables-meta/v2`), and hashed row checkpoint filenames inside `rows/`.
+- Throttled repeated failed logins per account with an escalating delay from 100 ms up to 30 s. A successful login resets the count, and five quiet minutes decay it.
+- Rejected archive entries that resolve to `..` or outside the extraction directory during `restore`, `backup inspect`, and `upgrade`.
+- Set fixed read-header (5 s), read (10 s), write (30 s), and idle (60 s) timeouts on the diagnostics HTTP server.
+- Shipped a `1777` `/tmp` directory in the scratch OCI image so backup, restore, upgrade, and sort-spill operations run in containers without `TMPDIR`.
+- Enforced a 10 s pre-authentication handshake deadline that extends for login-throttle waits, capped pre-authentication packets at 128 KiB, and read packet frames incrementally instead of pre-allocating the declared frame length.
+- Charged query execution memory across joins, set operations, `DISTINCT`, `GROUP BY`, window functions, CTEs, cached `IN` subqueries, derived tables, and spill buffers. Detached trimmed and binary substrings from larger source buffers.
+
+### Upgrade note
+
+- Older releases cannot read the `#tables-meta/v2` format written by this release in `tables.meta`. Backups made after upgrading can contain this format and may not work with older releases. To return to an older release, restore a backup made before upgrading. This discards changes made after that backup.
+
 ## [0.2.23] - 2026-12-09
 
 ### Fixed
