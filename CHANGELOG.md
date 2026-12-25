@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Built with Go 1.26.12 to pass the vulnerability check.
-- Cached folded character comparison keys across `LIKE` pattern rows so the matcher builds each value rune key once per evaluation and each pattern rune key once per literal row.
+- Cached folded character comparison keys across `LIKE` pattern rows so the matcher builds each value rune key at most once per evaluation and each pattern rune key once per literal row.
 
 ### Fixed
 
@@ -30,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade note
 
-- Older releases cannot read the `#tables-meta/v2` format written by this release in `rows/tables.meta`. Data directories and offline backups (`backup create --data-dir`) written after upgrading can contain this format and will not work with older releases. To return to an older release, restore a backup made before upgrading. This discards changes made after that backup.
+- Older releases cannot read the `#tables-meta/v2` format written by this release in `rows/tables.meta`. Data directories updated by this release will not start on older releases. To return to an older release, restore a backup made before upgrading. This discards changes made after that backup.
 
 ## [0.2.23] - 2026-12-09
 
