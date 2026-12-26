@@ -241,6 +241,22 @@ func (s *session) requireGrant(privilege, namespace string) error {
 	return nil
 }
 
+// requireForeignKeyReferenceGrants checks the referenced namespace before
+// any catalog lookup, so a foreign key cannot probe, leak, or pin rows in a
+// namespace the account cannot manage.
+func (s *session) requireForeignKeyReferenceGrants(namespace string, constraints []catalog.Constraint) error {
+	for _, constraint := range constraints {
+		if constraint.Type != catalog.ConstraintTypeForeignKey || constraint.ReferencedNamespace == "" ||
+			catalog.Key(constraint.ReferencedNamespace) == catalog.Key(namespace) {
+			continue
+		}
+		if err := s.requireGrant("SCHEMA_MANAGEMENT", constraint.ReferencedNamespace); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *textStatementExecutor) requireGrant(privilege, namespace string) error {
 	return s.session.requireGrant(privilege, namespace)
 }

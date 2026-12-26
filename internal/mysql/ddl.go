@@ -484,7 +484,7 @@ func (s *ddlExecutor) alterTable(query string) error {
 	if err != nil {
 		return err
 	}
-	namespace, name, err := ddlTableTarget(s.session, target)
+	namespace, name, err := ddlReferencingTableTarget(s.session, target, actionConstraints(actions))
 	if err != nil {
 		return err
 	}
@@ -513,6 +513,16 @@ func (s *ddlExecutor) alterTable(query string) error {
 		return catalogMutationFailure(err, sqlFailure{1025, "HY000", err.Error()})
 	}
 	return nil
+}
+
+func actionConstraints(actions []ddlAction) []catalog.Constraint {
+	constraints := []catalog.Constraint{}
+	for _, action := range actions {
+		if action.kind == ddlAddConstraint {
+			constraints = append(constraints, action.constraint)
+		}
+	}
+	return constraints
 }
 
 // columnRenames reports the old-to-new column renames an ALTER TABLE performs,
@@ -676,6 +686,14 @@ func ddlTableTarget(s *session, target string) (string, string, error) {
 		}
 	}
 	return tableTarget(&relationExecutor{session: s}, parts, "SCHEMA_MANAGEMENT")
+}
+
+func ddlReferencingTableTarget(s *session, target string, constraints []catalog.Constraint) (string, string, error) {
+	namespace, name, err := ddlTableTarget(s, target)
+	if err != nil {
+		return "", "", err
+	}
+	return namespace, name, s.requireForeignKeyReferenceGrants(namespace, constraints)
 }
 
 func parseAlterTableActions(value string) ([]ddlAction, error) {
