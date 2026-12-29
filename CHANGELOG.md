@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.25] - 2026-12-29
+
+### Fixed
+
+- Cross-namespace `CREATE TABLE` and `ALTER TABLE ... ADD FOREIGN KEY` statements now require `SCHEMA_MANAGEMENT` on each referenced namespace before catalog lookup. Same-namespace foreign keys remain unchanged.
+
 ## [0.2.24] - 2026-12-25
 
 ### Changed
